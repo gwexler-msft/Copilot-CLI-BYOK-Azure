@@ -1,0 +1,49 @@
+# Non-secret examples only. Copy to an ignored local file and supply secrets out-of-band.
+name_prefix          = "copilot-byok"
+env_name             = "example-dev"
+location             = "usgovvirginia"
+cloud_env            = "AzureUSGovernment"
+vnet_cidr            = "10.0.0.0/16"
+apim_publisher_email = "example@example.invalid"
+
+entra = {
+  tenant_id      = "00000000-0000-0000-0000-000000000000"
+  api_app_id_uri = "api://copilot-byok-gateway-example"
+  api_audience   = "00000000-0000-0000-0000-000000000000"
+  required_scope = "cli.invoke"
+}
+
+network_options = {
+  deploy_vpn_gateway          = false
+  deploy_test_vm              = false
+  deploy_nat_gateway          = true
+  restrict_apim_egress        = true
+  deploy_apim_private_dns     = true
+  deploy_gh_runner            = false
+  deploy_foundry_subkey_proxy = false
+}
+
+model = {
+  name         = "gpt-5.6-sol"
+  version      = "2026-07-09"
+  sku          = "DataZoneStandard"
+  capacity     = 250
+  exposed_name = "gpt-5.6-sol"
+}
+
+register = {
+  deploy               = false
+  private_networking   = true
+  vnet_integrated      = false
+  image                = "mcr.microsoft.com/dotnet/samples:aspnetapp"
+}
+
+notifications = {
+  deploy    = false
+  job_mode  = "Disabled"
+}
+
+tags = {
+  environment = "example"
+  managed_by  = "terraform"
+}

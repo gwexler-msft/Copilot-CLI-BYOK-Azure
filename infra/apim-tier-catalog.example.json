@@ -1,0 +1,64 @@
+[
+  {
+    "name": "byok-standard",
+    "displayName": "BYOK Standard",
+    "description": "Synthetic Standard example",
+    "callsPerMinute": 10,
+    "tokensPerMinute": 10000,
+    "monthlyCallQuota": 1000,
+    "monthlyGroupTokenQuota": 2000000
+  },
+  {
+    "name": "byok-power",
+    "displayName": "BYOK Power",
+    "description": "Synthetic Power example",
+    "callsPerMinute": 20,
+    "tokensPerMinute": 20000,
+    "monthlyCallQuota": 2000,
+    "monthlyGroupTokenQuota": 2000000
+  },
+  {
+    "name": "byok-agentic",
+    "displayName": "BYOK Agentic",
+    "description": "Synthetic uncapped native example",
+    "callsPerMinute": 30,
+    "tokensPerMinute": 30000,
+    "monthlyCallQuota": 3000
+  },
+  {
+    "name": "byok-group-one-std",
+    "displayName": "BYOK-GROUP-ONE-STD",
+    "description": "Synthetic named-group example; not deployment sizing",
+    "callsPerMinute": 10,
+    "tokensPerMinute": 10000,
+    "monthlyCallQuota": 1000,
+    "monthlyGroupTokenQuota": 4000000
+  },
+  {
+    "name": "byok-group-one-pw",
+    "displayName": "BYOK-GROUP-ONE-PW",
+    "description": "Synthetic named-group example; not deployment sizing",
+    "callsPerMinute": 20,
+    "tokensPerMinute": 20000,
+    "monthlyCallQuota": 2000,
+    "monthlyGroupTokenQuota": 4000000
+  },
+  {
+    "name": "byok-group-two-std",
+    "displayName": "BYOK-GROUP-TWO-STD",
+    "description": "Synthetic named-group example; not deployment sizing",
+    "callsPerMinute": 10,
+    "tokensPerMinute": 10000,
+    "monthlyCallQuota": 1000,
+    "monthlyGroupTokenQuota": 4000000
+  },
+  {
+    "name": "byok-group-two-pw",
+    "displayName": "BYOK-GROUP-TWO-PW",
+    "description": "Synthetic named-group example; not deployment sizing",
+    "callsPerMinute": 20,
+    "tokensPerMinute": 20000,
+    "monthlyCallQuota": 2000,
+    "monthlyGroupTokenQuota": 4000000
+  }
+]

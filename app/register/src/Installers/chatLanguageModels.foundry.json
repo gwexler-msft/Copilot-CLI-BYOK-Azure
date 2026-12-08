@@ -1,0 +1,93 @@
+[
+  {
+    "name": "BYOK Gateway (chat/completions legacy)",
+    "vendor": "customendpoint",
+    "apiType": "chat-completions",
+    "apiKey": "<APIM_SUBSCRIPTION_KEY>",
+    "models": []
+  },
+  {
+    "name": "BYOK Gateway",
+    "vendor": "customendpoint",
+    "apiType": "responses",
+    "apiKey": "<APIM_SUBSCRIPTION_KEY>",
+    "settings": {
+      "gpt-5.6-luna": { "reasoningEffort": "medium" },
+      "gpt-5.6-terra": { "reasoningEffort": "medium" },
+      "gpt-5.6-sol": { "reasoningEffort": "medium" },
+      "gpt-5.1": { "reasoningEffort": "medium" }
+    },
+    "models": [
+      {
+        "id": "gpt-5.6-luna",
+        "name": "BYOK gpt-5.6-luna",
+        "url": "https://<APIM_HOSTNAME>/openai/v1/responses",
+        "requestHeaders": { "api-key": "${apiKey}" },
+        "toolCalling": true,
+        "vision": false,
+        "thinking": true,
+        "supportsReasoningEffort": ["none", "low", "medium", "high", "xhigh", "max"],
+        "reasoningEffortFormat": "responses",
+        "streaming": true,
+        "maxInputTokens": 272000,
+        "maxOutputTokens": 32768,
+        "zeroDataRetentionEnabled": true
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "name": "BYOK gpt-5.6-terra",
+        "url": "https://<APIM_HOSTNAME>/openai/v1/responses",
+        "requestHeaders": { "api-key": "${apiKey}" },
+        "toolCalling": true,
+        "vision": false,
+        "thinking": true,
+        "supportsReasoningEffort": ["none", "low", "medium", "high", "xhigh", "max"],
+        "reasoningEffortFormat": "responses",
+        "streaming": true,
+        "maxInputTokens": 272000,
+        "maxOutputTokens": 32768,
+        "zeroDataRetentionEnabled": true
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "name": "BYOK gpt-5.6-sol",
+        "url": "https://<APIM_HOSTNAME>/openai/v1/responses",
+        "requestHeaders": { "api-key": "${apiKey}" },
+        "toolCalling": true,
+        "vision": false,
+        "thinking": true,
+        "supportsReasoningEffort": ["none", "low", "medium", "high", "xhigh", "max"],
+        "reasoningEffortFormat": "responses",
+        "streaming": true,
+        "maxInputTokens": 272000,
+        "maxOutputTokens": 32768,
+        "zeroDataRetentionEnabled": true
+      },
+      {
+        "id": "gpt-5.1",
+        "name": "BYOK gpt-5.1",
+        "url": "https://<APIM_HOSTNAME>/openai/v1/responses",
+        "requestHeaders": { "api-key": "${apiKey}" },
+        "toolCalling": true,
+        "vision": false,
+        "thinking": true,
+        "supportsReasoningEffort": ["none", "low", "medium", "high"],
+        "reasoningEffortFormat": "responses",
+        "streaming": true,
+        "maxInputTokens": 272000,
+        "maxOutputTokens": 32768,
+        "zeroDataRetentionEnabled": true
+      }
+    ]
+  },
+  {
+    "name": "Copilot",
+    "vendor": "agent-host-copilotcli",
+    "settings": {
+      "customendpoint/BYOK Gateway/gpt-5.6-luna": { "thinkingLevel": "medium" },
+      "customendpoint/BYOK Gateway/gpt-5.6-terra": { "thinkingLevel": "medium" },
+      "customendpoint/BYOK Gateway/gpt-5.6-sol": { "thinkingLevel": "medium" },
+      "customendpoint/BYOK Gateway/gpt-5.1": { "thinkingLevel": "medium" }
+    }
+  }
+]

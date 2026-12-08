@@ -1,0 +1,36 @@
+<fragment>
+  <choose>
+    <when condition="@(context.Response != null &amp;&amp; (context.Response.StatusCode == 400 || context.Response.StatusCode == 404))">
+      <set-variable name="byokBackendClientErrorCode" value="@{
+        try {
+          var body = context.Response.Body.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true);
+          var code = body?[&quot;error&quot;]?[&quot;code&quot;];
+          if (code != null &amp;&amp; code.Type == Newtonsoft.Json.Linq.JTokenType.String) {
+            var text = (string)code;
+            return string.IsNullOrWhiteSpace(text) ? &quot;unknown&quot; : text.Substring(0, Math.Min(text.Length, 64));
+          }
+        } catch { }
+        return &quot;unknown&quot;;
+      }" />
+      <set-variable name="byokBackendClientErrorParameter" value="@{
+        try {
+          var body = context.Response.Body.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true);
+          var parameter = body?[&quot;error&quot;]?[&quot;param&quot;] ?? body?[&quot;error&quot;]?[&quot;parameter&quot;];
+          if (parameter != null &amp;&amp; parameter.Type == Newtonsoft.Json.Linq.JTokenType.String) {
+            var text = (string)parameter;
+            if (System.Text.RegularExpressions.Regex.IsMatch(text, @&quot;\A[a-z][a-z0-9_.-]{0,63}\z&quot;)) { return text; }
+          }
+        } catch { }
+        return &quot;unknown&quot;;
+      }" />
+      <emit-metric name="copilot_byok_backend_client_error" value="1" namespace="copilot.byok">
+        <dimension name="status_code" value="@(context.Response.StatusCode.ToString())" />
+        <dimension name="error_code" value="@((string)context.Variables[&quot;byokBackendClientErrorCode&quot;])" />
+        <dimension name="parameter" value="@((string)context.Variables[&quot;byokBackendClientErrorParameter&quot;])" />
+        <dimension name="operation" value="@(context.Operation.Id)" />
+        <dimension name="model" value="@(context.Variables.ContainsKey(&quot;deploymentName&quot;) ? (string)context.Variables[&quot;deploymentName&quot;] : &quot;unknown&quot;)" />
+        <dimension name="backend" value="@(context.Variables.ContainsKey(&quot;backendName&quot;) ? (string)context.Variables[&quot;backendName&quot;] : &quot;unknown&quot;)" />
+      </emit-metric>
+    </when>
+  </choose>
+</fragment>

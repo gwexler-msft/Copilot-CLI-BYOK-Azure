@@ -1,0 +1,7 @@
+<fragment>
+  <choose>
+    <when condition="@(context.Variables.ContainsKey(&quot;byokPromptEligible&quot;) &amp;&amp; (bool)context.Variables[&quot;byokPromptEligible&quot;] &amp;&amp; !context.Variables.ContainsKey(&quot;byokPromptDispatched&quot;))">
+      <set-variable name="byokPromptDispatched" value="@(true)" />
+    </when>
+  </choose>
+</fragment>

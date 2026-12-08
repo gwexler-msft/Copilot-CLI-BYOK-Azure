@@ -1,0 +1,136 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {},
+    "triggers": {
+      "manual": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": { "schema": {} }
+      }
+    },
+    "actions": {
+      "QueryUsage": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__BYOK_LOG_ANALYTICS_QUERY_URI__",
+          "headers": { "Content-Type": "application/json" },
+          "body": { "query": "__BYOK_USAGE_PROBE_QUERY__" },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "__BYOK_LOG_ANALYTICS_AUDIENCE__",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": {}
+      },
+      "QueryCostManagement": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__BYOK_ARM_AUDIENCE____BYOK_COST_SCOPE__/providers/Microsoft.CostManagement/query?api-version=2024-08-01",
+          "headers": { "Content-Type": "application/json" },
+          "body": {
+            "type": "ActualCost",
+            "timeframe": "MonthToDate",
+            "dataset": {
+              "granularity": "None",
+              "aggregation": {
+                "totalCost": { "name": "PreTaxCost", "function": "Sum" }
+              }
+            }
+          },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "__BYOK_ARM_AUDIENCE__",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": { "QueryUsage": [ "Succeeded" ] }
+      },
+      "ListApprovedRates": {
+        "type": "Http",
+        "inputs": {
+          "method": "GET",
+          "uri": "__BYOK_LEDGER_BLOB_ENDPOINT__rates-approved?restype=container&comp=list&maxresults=5",
+          "headers": { "x-ms-version": "2023-11-03" },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "https://storage.azure.com/",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": { "QueryCostManagement": [ "Succeeded" ] }
+      },
+      "ListApprovedOverrides": {
+        "type": "Http",
+        "inputs": {
+          "method": "GET",
+          "uri": "__BYOK_LEDGER_BLOB_ENDPOINT__caller-overrides?restype=container&comp=list&maxresults=5",
+          "headers": { "x-ms-version": "2023-11-03" },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "https://storage.azure.com/",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": { "ListApprovedRates": [ "Succeeded" ] }
+      },
+      "WriteProbeReceipt": {
+        "type": "Http",
+        "inputs": {
+          "method": "PUT",
+          "uri": "__BYOK_LEDGER_BLOB_ENDPOINT__reconciliation-receipts/probe/@{formatDateTime(utcNow(),'yyyy-MM/ddTHHmmssfff')}-@{workflow().run.name}.json",
+          "headers": {
+            "Content-Type": "application/json",
+            "x-ms-blob-type": "BlockBlob",
+            "x-ms-version": "2023-11-03"
+          },
+          "body": {
+            "kind": "caller-accounting-rbac-probe",
+            "period": "@{formatDateTime(utcNow(),'yyyy-MM')}",
+            "usage_query_succeeded": true,
+            "cost_query_succeeded": true,
+            "approved_rates_read_succeeded": true,
+            "approved_overrides_read_succeeded": true,
+            "cost_row_count": "@length(body('QueryCostManagement')?['properties']?['rows'])",
+            "usage_table_count": "@length(body('QueryUsage')?['tables'])"
+          },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "https://storage.azure.com/",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": { "ListApprovedOverrides": [ "Succeeded" ] }
+      },
+      "Response": {
+        "type": "Response",
+        "kind": "Http",
+        "inputs": {
+          "statusCode": 200,
+          "headers": { "Content-Type": "application/json" },
+          "body": {
+            "probe": "caller-accounting-rbac",
+            "usage_query_succeeded": true,
+            "cost_query_succeeded": true,
+            "approved_rates_read_succeeded": true,
+            "approved_overrides_read_succeeded": true,
+            "receipt_written": true,
+            "apim_state_touched": false
+          }
+        },
+        "runAfter": { "WriteProbeReceipt": [ "Succeeded" ] }
+      }
+    },
+    "outputs": {}
+  },
+  "kind": "Stateful"
+}

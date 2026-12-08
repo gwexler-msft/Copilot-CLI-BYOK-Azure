@@ -1,0 +1,17 @@
+// Render with report-apim-group-usage.ps1. UTC calendar month, end exclusive.
+// Sum already includes metric aggregation; ItemCount is not a token multiplier.
+// Total, cached-input and reasoning subtotals are deliberately not added again.
+let FromUtc = datetime(__BYOK_FROM_UTC__);
+let UntilUtc = datetime(__BYOK_UNTIL_UTC__);
+let InsightsResourceId = __BYOK_INSIGHTS_ID__;
+let GatewayRole = __BYOK_GATEWAY_ROLE__;
+AppMetrics
+| where TimeGenerated >= FromUtc and TimeGenerated < UntilUtc
+| where _ResourceId =~ InsightsResourceId and AppRoleName == GatewayRole
+| where Name in ("Prompt Tokens", "Completion Tokens")
+| extend Tier = tostring(Properties["tier"]), Model = tostring(Properties["deployment_name"])
+| summarize Tokens = sum(Sum),
+    InvalidValues = countif(isnull(Sum) or not(isfinite(Sum)) or Sum < 0 or Sum != round(Sum, 0)),
+    MetricRows = count(), FirstSeenUtc = min(TimeGenerated), LastSeenUtc = max(TimeGenerated)
+    by Tier, Model, Metric = Name
+| project Tier, Model, Metric, Tokens, InvalidValues, MetricRows, FirstSeenUtc, LastSeenUtc

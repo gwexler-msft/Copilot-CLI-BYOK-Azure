@@ -1,0 +1,88 @@
+<fragment>
+  <choose>
+    <when condition="@(context.Variables.ContainsKey(&quot;callerAuthMethod&quot;) &amp;&amp; ((string)context.Variables[&quot;callerAuthMethod&quot;] == &quot;subscriptionKey&quot; || (string)context.Variables[&quot;callerAuthMethod&quot;] == &quot;entraJwt&quot; || (string)context.Variables[&quot;callerAuthMethod&quot;] == &quot;oktaJwt&quot;))">
+      <choose>
+        <when condition="@((string)context.Variables[&quot;callerAuthMethod&quot;] == &quot;subscriptionKey&quot;)">
+          <set-variable name="byokCallerMonthlyCutoffState" value="{{byok-group-monthly-native-caller-state}}" />
+        </when>
+        <otherwise>
+          <set-variable name="byokCallerMonthlyCutoffState" value="{{byok-group-monthly-caller-state}}" />
+        </otherwise>
+      </choose>
+      <set-variable name="byokCallerMonthlyCutoffDecision" value="@{
+        var allow = new Newtonsoft.Json.Linq.JObject { { &quot;action&quot;, &quot;allow&quot; }, { &quot;reason&quot;, &quot;not_blocked&quot; } };
+        var invalid = new Newtonsoft.Json.Linq.JObject { { &quot;action&quot;, &quot;allow&quot; }, { &quot;reason&quot;, &quot;invalid_state&quot; } };
+        if (!context.Variables.ContainsKey(&quot;callerSubject&quot;) || !(context.Variables[&quot;callerSubject&quot;] is string)
+            || string.IsNullOrWhiteSpace((string)context.Variables[&quot;callerSubject&quot;])) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+        var caller = (string)context.Variables[&quot;callerSubject&quot;];
+        if (caller.Length &gt; 128 || !System.Text.RegularExpressions.Regex.IsMatch(caller, @&quot;\A[A-Za-z0-9_.:@+-]+\z&quot;)) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+        try {
+          if (!context.Variables.ContainsKey(&quot;byokCallerMonthlyCutoffState&quot;) || !(context.Variables[&quot;byokCallerMonthlyCutoffState&quot;] is string)) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+          var stateText = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String((string)context.Variables[&quot;byokCallerMonthlyCutoffState&quot;]));
+          var state = Newtonsoft.Json.Linq.JObject.Parse(stateText);
+              if ((state.Properties().Count() != 3 &amp;&amp; state.Properties().Count() != 4) || (int?)state[&quot;version&quot;] != 1 || (string)state[&quot;period&quot;] == null) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+          if ((string)state[&quot;period&quot;] != DateTime.UtcNow.ToString(&quot;yyyy-MM&quot;)) {
+            allow[&quot;reason&quot;] = (string)state[&quot;period&quot;] == &quot;disabled&quot; ? &quot;disabled&quot; : &quot;period_mismatch&quot;;
+            return allow.ToString(Newtonsoft.Json.Formatting.None);
+          }
+          var blocked = state[&quot;blocked&quot;] as Newtonsoft.Json.Linq.JArray;
+          if (blocked == null || blocked.Count &gt; 75) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+          var seen = new System.Collections.Generic.HashSet&lt;string&gt;(StringComparer.Ordinal);
+          var matched = false;
+          foreach (var token in blocked) {
+            if (token.Type != Newtonsoft.Json.Linq.JTokenType.String) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+            var entry = (string)token;
+            if (entry.Length &gt; 128 || !System.Text.RegularExpressions.Regex.IsMatch(entry, @&quot;\A[A-Za-z0-9_.:@+-]+\z&quot;) || !seen.Add(entry)) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+            if (entry == caller) { matched = true; }
+          }
+          if (matched) {
+            return new Newtonsoft.Json.Linq.JObject {
+              { &quot;action&quot;, &quot;block&quot; },
+              { &quot;quota_period&quot;, (string)state[&quot;period&quot;] }
+            }.ToString(Newtonsoft.Json.Formatting.None);
+          }
+          return allow.ToString(Newtonsoft.Json.Formatting.None);
+        } catch {
+          return invalid.ToString(Newtonsoft.Json.Formatting.None);
+        }
+      }" />
+      <choose>
+        <when condition="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokCallerMonthlyCutoffDecision&quot;])[&quot;action&quot;] == &quot;block&quot;)">
+          <return-response>
+            <set-status code="429" reason="Monthly caller allocated-actual cost target exceeded" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-header name="Cache-Control" exists-action="override"><value>no-store</value></set-header>
+            <set-header name="x-ms-error-code" exists-action="override"><value>CallerMonthlyCostTargetExceeded</value></set-header>
+            <set-header name="x-byok-caller-monthly-cutoff" exists-action="override"><value>true</value></set-header>
+            <set-header name="x-byok-group-monthly-period" exists-action="override"><value>@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokCallerMonthlyCutoffDecision&quot;])[&quot;quota_period&quot;])</value></set-header>
+            <set-header name="Retry-After" exists-action="override"><value>@{
+              var now = DateTime.UtcNow;
+              var reset = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1);
+              return Math.Max(0L, (long)Math.Ceiling((reset - now).TotalSeconds)).ToString();
+            }</value></set-header>
+            <set-body>@{
+              var decision = Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokCallerMonthlyCutoffDecision"]);
+              var period = (string)decision["quota_period"];
+              var error = new Newtonsoft.Json.Linq.JObject {
+                { "code", "CallerMonthlyCostTargetExceeded" },
+                { "type", "insufficient_quota" },
+                { "message", "The monthly allocated-actual cost target for this caller has been exceeded for " + period + ". Other callers are evaluated independently using fresh, complete Cost Management allocation data." },
+                { "param", Newtonsoft.Json.Linq.JValue.CreateNull() },
+                { "quota_period", period },
+                { "enforcement_source", "reconciled_telemetry" }
+              };
+              return new Newtonsoft.Json.Linq.JObject { { "error", error } }.ToString(Newtonsoft.Json.Formatting.None);
+            }</set-body>
+          </return-response>
+        </when>
+        <otherwise>
+          <choose>
+            <when condition="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokCallerMonthlyCutoffDecision&quot;])[&quot;reason&quot;] == &quot;invalid_state&quot;)">
+              <trace source="byok-caller-monthly-cutoff" severity="error"><message>Reconciled caller cutoff state is invalid; the group and platform limits remain active and the request was preserved.</message></trace>
+            </when>
+          </choose>
+        </otherwise>
+      </choose>
+    </when>
+  </choose>
+</fragment>

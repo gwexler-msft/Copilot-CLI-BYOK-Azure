@@ -1,0 +1,20 @@
+<fragment>
+  <choose>
+    <when condition="@(context.LastError != null &amp;&amp; context.LastError.Reason == &quot;ClientConnectionFailure&quot;)">
+      <emit-metric name="copilot_byok_client_disconnect" value="1" namespace="copilot.byok">
+        <dimension name="stage" value="@(context.LastError.Source ?? &quot;unknown&quot;)" />
+        <dimension name="operation" value="@(context.Operation.Id)" />
+        <dimension name="model" value="@(context.Variables.ContainsKey(&quot;deploymentName&quot;) ? (string)context.Variables[&quot;deploymentName&quot;] : &quot;unknown&quot;)" />
+        <dimension name="backend" value="@(context.Variables.ContainsKey(&quot;backendName&quot;) ? (string)context.Variables[&quot;backendName&quot;] : &quot;unknown&quot;)" />
+        <dimension name="elapsed_bucket" value="@{
+          var seconds = context.Elapsed.TotalSeconds;
+          if (seconds &lt; 2) { return &quot;under_2s&quot;; }
+          if (seconds &lt; 6) { return &quot;2_to_6s&quot;; }
+          if (seconds &lt; 10) { return &quot;6_to_10s&quot;; }
+          if (seconds &lt; 30) { return &quot;10_to_30s&quot;; }
+          return &quot;30s_plus&quot;;
+        }" />
+      </emit-metric>
+    </when>
+  </choose>
+</fragment>

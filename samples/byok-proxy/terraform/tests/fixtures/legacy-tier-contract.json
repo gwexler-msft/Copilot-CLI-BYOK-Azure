@@ -1,0 +1,14 @@
+{
+  "parameters": {
+    "callerPackage": {
+      "value": {
+        "version": 1,
+        "tiering": {
+          "version": 1,
+          "branchTemplate": "__BYOK_TIER_NAME__",
+          "policyTemplate": "__BYOK_JWT_TIERING_CONFIG____BYOK_JWT_TIER_BRANCHES__"
+        }
+      }
+    }
+  }
+}

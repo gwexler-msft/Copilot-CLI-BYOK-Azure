@@ -1,0 +1,138 @@
+name: release-vscode-acp
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, for example vscode-acp-v0.1.0'
+        required: true
+        type: string
+      draft:
+        description: 'Create the GitHub Release as a draft'
+        required: true
+        type: boolean
+        default: true
+      prerelease:
+        description: 'Mark the GitHub Release as a prerelease'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build verified ACP VSIX release
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, "${{ vars.BYOK_CI_CONTROL_RUNNER_LABEL || 'ci-control' }}"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify source and package release receipt
+        shell: bash
+        working-directory: extensions/copilot-byok-acp
+        run: |
+          set -euo pipefail
+          npm ci
+          npm install --prefix "$RUNNER_TEMP/acp-cli" --no-save --no-fund --no-audit @github/copilot@1.0.106-8
+          npm install --prefix "$RUNNER_TEMP/acp-sdk" --no-save --no-fund --no-audit @github/copilot-sdk@1.0.34
+          export ACP_TEST_CLI="$RUNNER_TEMP/acp-cli/node_modules/@github/copilot-linux-x64/copilot"
+          export ACP_TEST_SDK="$RUNNER_TEMP/acp-sdk/node_modules/@github/copilot-sdk"
+          test -x "$ACP_TEST_CLI"
+          npm run verify:release
+
+      - name: Verify launcher trust and Bash parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          pwsh -NoLogo -NoProfile -File scripts/tests/vscode-acp.Tests.ps1
+          bash scripts/tests/vscode-acp.Tests.sh
+
+      - name: Create GitHub release inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(node -p "require('./extensions/copilot-byok-acp/package.json').name")"
+          version="$(node -p "require('./extensions/copilot-byok-acp/package.json').version")"
+          artifact="extensions/copilot-byok-acp/artifacts/${package}-${version}.vsix"
+          manifest="${artifact}.manifest.json"
+          sbom="${artifact}.SBOM.spdx.json"
+          checksums="${artifact}.SHA256SUMS"
+          provenance="${artifact}.provenance.json"
+          sha256sum "$artifact" "$manifest" "$sbom" > "$checksums"
+          jq -n \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg workflow "$GITHUB_WORKFLOW" \
+            --arg runId "$GITHUB_RUN_ID" \
+            --arg runUrl "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg commit "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF" \
+            --arg actor "$GITHUB_ACTOR" \
+            --arg artifact "$(basename "$artifact")" \
+            --arg sha256 "$(sha256sum "$artifact" | cut -d' ' -f1)" \
+            '{
+              repository: $repository,
+              workflow: $workflow,
+              runId: $runId,
+              runUrl: $runUrl,
+              commit: $commit,
+              ref: $ref,
+              actor: $actor,
+              artifact: $artifact,
+              sha256: $sha256,
+              distribution: "github-enterprise-side-load",
+              signing: "sha256-github-provenance"
+            }' > "$provenance"
+          {
+            printf '## Internal VS Code ACP release\\n\\n'
+            printf -- '- Source commit: `%s`\\n' "$GITHUB_SHA"
+            printf -- '- Workflow run: %s/%s/actions/runs/%s\\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf -- '- VSIX publisher: private `local-foundry` placeholder\\n'
+            printf -- '- Distribution: controlled enterprise side-load only\\n'
+            printf -- '- Signature claim: SHA-256 + GitHub provenance; no VSIX code-signing claim\\n'
+            printf -- '- Direct Okta: not production-supported by this release\\n'
+          } > /tmp/vscode-acp-release-notes.md
+          {
+            echo "artifact=$artifact"
+            echo "manifest=$manifest"
+            echo "sbom=$sbom"
+            echo "checksums=$checksums"
+            echo "provenance=$provenance"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vscode-acp-release-${{ github.sha }}
+          path: |
+            ${{ env.artifact }}
+            ${{ env.manifest }}
+            ${{ env.sbom }}
+            ${{ env.checksums }}
+            ${{ env.provenance }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=(
+            release create "${{ inputs.tag }}"
+            "${artifact}" "${manifest}" "${sbom}" "${checksums}" "${provenance}"
+            --repo "$GITHUB_REPOSITORY"
+            --target "$GITHUB_SHA"
+            --title "${{ inputs.tag }}"
+            --notes-file /tmp/vscode-acp-release-notes.md
+          )
+          if [[ "${{ inputs.draft }}" == "true" ]]; then args+=(--draft); fi
+          if [[ "${{ inputs.prerelease }}" == "true" ]]; then args+=(--prerelease); fi
+          gh "${args[@]}"

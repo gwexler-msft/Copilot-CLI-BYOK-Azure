@@ -1,0 +1,19 @@
+{
+  "_comment": "byok-strict: the tightened content-safety policy for higher-assurance clients. Validated on Azure US Government. Tightens the four harm categories to severityThreshold=Low (vs Microsoft.DefaultV2's Medium) on both Prompt and Completion, enables blocking for Jailbreak, Indirect Attack, and Protected Material Text, and retains Protected Material Code in annotate-only mode to preserve the Microsoft.DefaultV2 signal without blocking coding output. Tightening is always allowed; loosening (enabled:false or blocking:false) requires an approved Azure OpenAI modified-content-filter application. Apply/attach with scripts/configure-content-filter.ps1 -Apply -PolicyName byok-strict -ConfigPath scripts/content-filter.byok-strict.json -AttachToDeployment <name>.",
+  "basePolicyName": "Microsoft.DefaultV2",
+  "mode": "Default",
+  "contentFilters": [
+    { "name": "Hate",     "blocking": true, "enabled": true, "severityThreshold": "Low", "source": "Prompt" },
+    { "name": "Hate",     "blocking": true, "enabled": true, "severityThreshold": "Low", "source": "Completion" },
+    { "name": "Sexual",   "blocking": true, "enabled": true, "severityThreshold": "Low", "source": "Prompt" },
+    { "name": "Sexual",   "blocking": true, "enabled": true, "severityThreshold": "Low", "source": "Completion" },
+    { "name": "Violence", "blocking": true, "enabled": true, "severityThreshold": "Low", "source": "Prompt" },
+    { "name": "Violence", "blocking": true, "enabled": true, "severityThreshold": "Low", "source": "Completion" },
+    { "name": "Selfharm", "blocking": true, "enabled": true, "severityThreshold": "Low", "source": "Prompt" },
+    { "name": "Selfharm", "blocking": true, "enabled": true, "severityThreshold": "Low", "source": "Completion" },
+    { "name": "Jailbreak", "blocking": true, "enabled": true, "source": "Prompt" },
+    { "name": "Indirect Attack", "blocking": true, "enabled": true, "source": "Prompt" },
+    { "name": "Protected Material Text", "blocking": true, "enabled": true, "source": "Completion" },
+    { "name": "Protected Material Code", "blocking": false, "enabled": true, "source": "Completion" }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "callerAttribution": [
+    {
+      "Tier": "group-alpha",
+      "Surface": "jwt",
+      "CallerName": "alex.synthetic@example.invalid",
+      "CallerId": "00000000-0000-0000-0000-000000000001",
+      "Models": ["model-a"],
+      "TotalTokens": 1000,
+      "ReferenceEquivalentUsd": 100,
+      "AllocatedActualUsd": 50,
+      "Coverage": "Allocated actual complete",
+      "AllocatedActualTargetUtilizationPercent": 31.25,
+      "MonthlyUsdTarget": 160
+    },
+    {
+      "Tier": "group-beta",
+      "Surface": "jwt",
+      "CallerName": "alex.synthetic@example.invalid",
+      "CallerId": "00000000-0000-0000-0000-000000000001",
+      "Models": ["model-a"],
+      "TotalTokens": 200,
+      "ReferenceEquivalentUsd": 20,
+      "AllocatedActualUsd": 10,
+      "Coverage": "Allocated actual complete",
+      "AllocatedActualTargetUtilizationPercent": 6.25,
+      "MonthlyUsdTarget": 160
+    },
+    {
+      "Tier": "group-beta",
+      "Surface": "subscriptionKey",
+      "CallerName": "casey.synthetic@example.invalid",
+      "CallerId": "00000000-0000-0000-0000-000000000002",
+      "Models": ["model-b"],
+      "TotalTokens": 800,
+      "ReferenceEquivalentUsd": 80,
+      "AllocatedActualUsd": 40,
+      "Coverage": "Allocated actual complete",
+      "AllocatedActualTargetUtilizationPercent": 25,
+      "MonthlyUsdTarget": 160
+    }
+  ],
+  "groupModelAttribution": [
+    {"Tier": "group-alpha", "Model": "model-a", "TotalTokens": 1000, "ReferenceEquivalentUsd": 100, "AllocatedActualUsd": 50, "Coverage": "Allocated actual complete"},
+    {"Tier": "group-beta", "Model": "model-a", "TotalTokens": 200, "ReferenceEquivalentUsd": 20, "AllocatedActualUsd": 10, "Coverage": "Allocated actual complete"},
+    {"Tier": "group-beta", "Model": "model-b", "TotalTokens": 800, "ReferenceEquivalentUsd": 80, "AllocatedActualUsd": 40, "Coverage": "Allocated actual complete"}
+  ],
+  "dailyModelAttribution": [
+    {"DayUtc": "2026-11-01T00:00:00Z", "Model": "model-a", "TotalTokens": 600, "ReferenceEquivalentUsd": 60, "AttributedActualUsd": 30, "Coverage": "Attributed actual complete"},
+    {"DayUtc": "2026-11-01T00:00:00Z", "Model": "model-b", "TotalTokens": 400, "ReferenceEquivalentUsd": 40, "AttributedActualUsd": 20, "Coverage": "Attributed actual complete"},
+    {"DayUtc": "2026-11-02T00:00:00Z", "Model": "model-a", "TotalTokens": 600, "ReferenceEquivalentUsd": 60, "AttributedActualUsd": 30, "Coverage": "Attributed actual complete"},
+    {"DayUtc": "2026-11-02T00:00:00Z", "Model": "model-b", "TotalTokens": 400, "ReferenceEquivalentUsd": 40, "AttributedActualUsd": 20, "Coverage": "Attributed actual complete"}
+  ],
+  "hourlyDemand": [
+    {"LocalDate": "2026-11-01", "LocalDayOfWeek": 0, "LocalHour": 8, "TotalTokens": 500, "InvalidValues": 0},
+    {"LocalDate": "2026-11-01", "LocalDayOfWeek": 0, "LocalHour": 18, "TotalTokens": 500, "InvalidValues": 0},
+    {"LocalDate": "2026-11-02", "LocalDayOfWeek": 1, "LocalHour": 8, "TotalTokens": 600, "InvalidValues": 0},
+    {"LocalDate": "2026-11-02", "LocalDayOfWeek": 1, "LocalHour": 17, "TotalTokens": 400, "InvalidValues": 0}
+  ],
+  "costDetailed": [
+    {"PreTaxCost": 60, "Meter": "Synthetic meter A", "ResourceId": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-synthetic/providers/Microsoft.CognitiveServices/accounts/synthetic-a"},
+    {"PreTaxCost": 50, "Meter": "Synthetic meter B", "ResourceId": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-synthetic/providers/Microsoft.CognitiveServices/accounts/synthetic-b"}
+  ],
+  "costDaily": [
+    {"UsageDate": 20261101, "PreTaxCost": 55},
+    {"UsageDate": 20261102, "PreTaxCost": 55}
+  ]
+}

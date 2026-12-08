@@ -1,0 +1,19 @@
+// Bounded client disconnect diagnostics for streaming model requests.
+// The metric deliberately excludes caller identity, request/response content and URLs.
+// Join this aggregate only with ApiManagementGatewayLogs by time window, stage and model;
+// do not infer caller identity from IP, product or approximate timestamps.
+customMetrics
+| where timestamp > ago(24h)
+| where name == "copilot_byok_client_disconnect"
+| extend
+    stage         = tostring(customDimensions["stage"]),
+    operation     = tostring(customDimensions["operation"]),
+    model         = tostring(customDimensions["model"]),
+    backend       = tostring(customDimensions["backend"]),
+    elapsed_bucket = tostring(customDimensions["elapsed_bucket"])
+| summarize
+    disconnects = sum(valueCount),
+    first_seen = min(timestamp),
+    last_seen = max(timestamp)
+  by stage, operation, model, backend, elapsed_bucket
+| order by disconnects desc

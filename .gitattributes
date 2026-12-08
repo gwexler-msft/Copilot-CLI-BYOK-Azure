@@ -1,0 +1,4 @@
+# Shell scripts must stay LF — CRLF breaks them on Linux/macOS (and on the
+# in-VNet runner). The register app ships use-byok.sh to developers verbatim.
+*.sh text eol=lf
+extensions/copilot-byok-acp/** text eol=lf

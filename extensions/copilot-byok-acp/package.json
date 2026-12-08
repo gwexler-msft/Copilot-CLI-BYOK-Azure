@@ -1,0 +1,118 @@
+{
+  "name": "copilot-byok-acp",
+  "displayName": "Copilot BYOK ACP Client",
+  "description": "Native VS Code Chat integration for an existing interactive GitHub Copilot CLI session.",
+  "version": "0.1.0",
+  "publisher": "local-foundry",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "vscode": "^1.140.0",
+    "node": ">=22.18.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "ACP",
+    "BYOK",
+    "Copilot CLI"
+  ],
+  "main": "./dist/extension.cjs",
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Installation and status are available, but later CLI attachment features require a trusted local workspace."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "The shared Copilot CLI session requires a local filesystem workspace."
+    }
+  },
+  "activationEvents": [
+    "onChatParticipant:copilot-byok-acp.cli",
+    "onCommand:byokAcp.openNativeChat"
+  ],
+  "contributes": {
+    "languageModelChatProviders": [
+      {
+        "vendor": "copilot-cli-byok",
+        "displayName": "Copilot CLI BYOK"
+      }
+    ],
+    "commands": [
+      {
+        "command": "byokAcp.openNativeChat",
+        "title": "Open Native Copilot Chat",
+        "category": "Copilot BYOK ACP"
+      },
+      {
+        "command": "byokAcp.disconnect",
+        "title": "Disconnect Shared CLI",
+        "category": "Copilot BYOK ACP"
+      },
+      {
+        "command": "byokAcp.showLogs",
+        "title": "Show ACP Protocol Log",
+        "category": "Copilot BYOK ACP"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "id": "copilot-byok-acp.cli",
+        "name": "byok",
+        "fullName": "Copilot CLI BYOK Agent",
+        "description": "Share the running interactive Copilot CLI conversation.",
+        "isSticky": true
+      }
+    ],
+    "configuration": {
+      "title": "Copilot BYOK ACP",
+      "properties": {
+        "byokAcp.bridgeDirectory": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "restricted": true,
+          "description": "Optional absolute bridge discovery directory. Leave empty for the signed-in user's default CLI bridge directory."
+        },
+        "byokAcp.requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 300000,
+          "default": 30000,
+          "scope": "machine",
+          "description": "Timeout for ACP connection and session attachment."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "clean": "node scripts/clean.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "package": "npm run clean && npm run build && node scripts/package.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:vscode": "pwsh -NoLogo -NoProfile -File scripts/vscode-smoke.ps1",
+    "test:vsix-lifecycle": "pwsh -NoLogo -NoProfile -File scripts/vsix-lifecycle.ps1",
+    "verify": "npm run typecheck && npm test && npm run package && node scripts/verify-package.mjs",
+    "verify:release": "npm run verify && node scripts/verify-release.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "@types/vscode": "^1.140.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^1.4.0",
+    "zod": "^4.6.7"
+  }
+}

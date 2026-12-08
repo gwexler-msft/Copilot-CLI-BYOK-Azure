@@ -1,0 +1,7 @@
+{
+  "version": "0.1.0",
+  "extensionId": "local-foundry.copilot-byok-acp",
+  "distribution": "github-enterprise-side-load",
+  "signing": "sha256-github-provenance",
+  "sha256": "2ba67c7e299b6f42400e35ef56c54f6a637b0a71b67ea2f1415f12af2b2f2b40"
+}

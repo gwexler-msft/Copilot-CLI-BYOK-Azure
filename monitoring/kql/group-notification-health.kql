@@ -1,0 +1,64 @@
+let ProbeNow = now();
+let LocalNow = datetime_utc_to_local(ProbeNow, "America/New_York");
+let TodayBusinessDate = format_datetime(LocalNow, "yyyy-MM-dd");
+let PreviousBusinessDate = format_datetime(startofday(LocalNow) - 1d, "yyyy-MM-dd");
+let TodayDeadlineUtc = datetime_local_to_utc(startofday(LocalNow) + 8h, "America/New_York") + __DEADLINE_MINUTES__ * 1m;
+let ScopeAlias = tostring(dynamic(__SCOPE_ALIAS_JSON__)[0]);
+let JobResource = tostring(dynamic(__JOB_RESOURCE_JSON__)[0]);
+let EnvironmentResource = tostring(dynamic(__ENVIRONMENT_RESOURCE_JSON__)[0]);
+let JobName = tostring(split(JobResource, "/")[-1]);
+let JobImage = tostring(dynamic(__JOB_IMAGE_JSON__)[0]);
+let LogSchema = tostring(dynamic(__LOG_SCHEMA_JSON__)[0]);
+let ExpectedOutcome = tostring(dynamic(__EXPECTED_OUTCOME_JSON__)[0]);
+let FirstBusinessDate = tostring(dynamic(__FIRST_DATE_JSON__)[0]);
+// Typed empty sources keep absent diagnostics observable as NoTerminalEvent.
+let ConsoleEvents = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, _ResourceId:string, ContainerGroupName_s:string, ContainerName_s:string, ContainerImage_s:string, Stream_s:string, Log_s:string)[]),
+    ContainerAppConsoleLogs_CL;
+let SystemEvents = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, _ResourceId:string, JobName_s:string, ExecutionName_s:string)[]),
+    ContainerAppSystemLogs_CL;
+let VerifiedExecutions = SystemEvents
+| where TimeGenerated >= ago(2d) and TimeGenerated <= ProbeNow
+| where _ResourceId =~ EnvironmentResource or _ResourceId =~ JobResource
+| where JobName_s == JobName and ExecutionName_s startswith strcat(JobName, "-")
+| distinct NativeExecution=ExecutionName_s;
+let VerifiedTerminal = ConsoleEvents
+| where LogSchema == "ContainerAppConsoleLogs_CL"
+| where TimeGenerated >= ago(2d) and TimeGenerated <= ProbeNow
+| where _ResourceId =~ EnvironmentResource or _ResourceId =~ JobResource
+| where ContainerName_s == "notification" and ContainerImage_s == JobImage and Stream_s == "stdout"
+| extend Tracked = parse_json(Log_s)
+| where tostring(Tracked.kind) == "group-report-health" and toint(Tracked.schemaVersion) == 2
+| where tostring(Tracked.scopeAlias) == ScopeAlias
+| extend NativeExecution=tostring(Tracked.jobExecutionName)
+| where ContainerGroupName_s == NativeExecution or ContainerGroupName_s startswith strcat(NativeExecution, "-")
+| join kind=inner VerifiedExecutions on NativeExecution
+| extend BusinessDate=format_datetime(todatetime(Tracked.businessDate), "yyyy-MM-dd"), Outcome=tostring(Tracked.outcome),
+         RecordedUtc=todatetime(Tracked.recordedUtc)
+| where BusinessDate in (TodayBusinessDate, PreviousBusinessDate)
+| extend SlotUtc=datetime_local_to_utc(todatetime(BusinessDate) + 8h, "America/New_York")
+| where todatetime(Tracked.scheduledSlotUtc) == SlotUtc
+| where todatetime(Tracked.deadlineUtc) == SlotUtc + __DEADLINE_MINUTES__ * 1m
+| where tostring(Tracked.runId) == strcat(ScopeAlias, "-", format_datetime(SlotUtc, "yyyyMMdd"), "t", format_datetime(SlotUtc, "HHmmss"), "z")
+| where RecordedUtc >= SlotUtc and RecordedUtc <= ProbeNow and RecordedUtc between (TimeGenerated - 5m .. TimeGenerated + 5m)
+| where Outcome in ("MailAccepted", "ReportReadyMailDisabled", "MailUnknown", "MailFailed", "RunFailed")
+| extend IsFailure = Outcome in ("MailUnknown", "MailFailed", "RunFailed") or RecordedUtc >= SlotUtc + __DEADLINE_MINUTES__ * 1m;
+// A later manual/overlapping success must not erase an earlier ambiguous send.
+let Terminal = union
+    (VerifiedTerminal | where IsFailure | summarize arg_max(RecordedUtc, Outcome) by BusinessDate | extend Priority=1),
+    (VerifiedTerminal | where not(IsFailure) | summarize arg_max(RecordedUtc, Outcome) by BusinessDate | extend Priority=0)
+| summarize arg_max(Priority, Outcome, RecordedUtc) by BusinessDate;
+let TodayOutcome = tostring(toscalar(Terminal | where BusinessDate == TodayBusinessDate | project Outcome));
+// Midnight must not erase a missed slot before a new terminal outcome or deadline.
+let ExpectedBusinessDate = iff(ProbeNow >= TodayDeadlineUtc or isnotempty(TodayOutcome), TodayBusinessDate, PreviousBusinessDate);
+let DeadlineUtc = datetime_local_to_utc(todatetime(ExpectedBusinessDate) + 8h, "America/New_York") + __DEADLINE_MINUTES__ * 1m;
+let LastOutcome = tostring(toscalar(Terminal | where BusinessDate == ExpectedBusinessDate | project Outcome));
+let CompletedUtc = todatetime(toscalar(Terminal | where BusinessDate == ExpectedBusinessDate | project RecordedUtc));
+print ScopeAlias=ScopeAlias, BusinessDate=ExpectedBusinessDate, DeadlineUtc=DeadlineUtc, LastOutcome=LastOutcome, CompletedUtc=CompletedUtc
+| extend Reason = case(isempty(LastOutcome), "NoTerminalEvent",
+                       LastOutcome in ("MailUnknown", "MailFailed", "RunFailed"), LastOutcome,
+                       LastOutcome != ExpectedOutcome, "UnexpectedTerminalOutcome",
+                       CompletedUtc >= DeadlineUtc, "LateTerminalOutcome", "Healthy")
+| where todatetime(BusinessDate) >= todatetime(FirstBusinessDate) and Reason != "Healthy"
+| where ProbeNow >= DeadlineUtc or Reason in ("MailUnknown", "MailFailed", "RunFailed")

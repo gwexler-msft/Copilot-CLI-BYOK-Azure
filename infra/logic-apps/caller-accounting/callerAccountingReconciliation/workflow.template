@@ -1,0 +1,171 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {},
+    "triggers": {
+      "fiveMinuteAccountingScan": {
+        "type": "Recurrence",
+        "recurrence": { "frequency": "Minute", "interval": 5, "timeZone": "UTC" },
+        "runtimeConfiguration": { "concurrency": { "runs": 1 } }
+      }
+    },
+    "actions": {
+      "ReadApprovedRates": {
+        "type": "Http",
+        "inputs": {
+          "method": "GET",
+          "uri": "__BYOK_LEDGER_BLOB_ENDPOINT__rates-approved/current.json",
+          "headers": { "x-ms-version": "2023-11-03" },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "https://storage.azure.com/",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": {}
+      },
+      "ReadApprovedOverrides": {
+        "type": "Http",
+        "inputs": {
+          "method": "GET",
+          "uri": "__BYOK_LEDGER_BLOB_ENDPOINT__caller-overrides/current.json",
+          "headers": { "x-ms-version": "2023-11-03" },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "https://storage.azure.com/",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": {}
+      },
+      "QueryUsage": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__BYOK_LOG_ANALYTICS_QUERY_URI__",
+          "headers": { "Content-Type": "application/json" },
+          "body": { "query": "__BYOK_USAGE_QUERY__" },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "__BYOK_LOG_ANALYTICS_AUDIENCE__",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": {
+          "ReadApprovedRates": [ "Succeeded" ],
+          "ReadApprovedOverrides": [ "Succeeded" ]
+        }
+      },
+      "QueryCostManagement": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__BYOK_ARM_AUDIENCE____BYOK_COST_SCOPE__/providers/Microsoft.CostManagement/query?api-version=2024-08-01",
+          "headers": { "Content-Type": "application/json" },
+          "body": {
+            "type": "ActualCost",
+            "timeframe": "MonthToDate",
+            "dataset": {
+              "granularity": "None",
+              "aggregation": {
+                "totalCost": { "name": "PreTaxCost", "function": "Sum" },
+                "totalUsage": { "name": "UsageQuantity", "function": "Sum" }
+              },
+              "grouping": [ { "type": "Dimension", "name": "Meter" }, { "type": "Dimension", "name": "ResourceId" } ],
+              "filter": { "dimensions": { "name": "ResourceId", "operator": "In", "values": [ "__BYOK_FOUNDRY_RESOURCE_ID__" ] } }
+            }
+          },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "__BYOK_ARM_AUDIENCE__",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": {
+          "ReadApprovedRates": [ "Succeeded" ]
+        }
+      },
+      "WriteRateCandidate": {
+        "type": "Http",
+        "inputs": {
+          "method": "PUT",
+          "uri": "__BYOK_LEDGER_BLOB_ENDPOINT__rates-candidates/@{formatDateTime(utcNow(),'yyyy-MM')}/meter-query-@{formatDateTime(utcNow(),'ddTHHmmss')}.json",
+          "headers": { "Content-Type": "application/json", "x-ms-blob-type": "BlockBlob", "x-ms-version": "2023-11-03" },
+          "body": {
+            "kind": "cost-management-meter-candidate",
+            "period": "@{formatDateTime(utcNow(),'yyyy-MM')}",
+            "as_of_utc": "@{utcNow()}",
+            "approval_required": true,
+            "approved_snapshot_unchanged": true,
+            "rate_snapshot": "__BYOK_RATE_SNAPSHOT_ID__",
+            "columns": "@body('QueryCostManagement')?['properties']?['columns']",
+            "rows": "@body('QueryCostManagement')?['properties']?['rows']"
+          },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "https://storage.azure.com/",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": { "QueryCostManagement": [ "Succeeded" ] }
+      },
+      "WriteCallerUsage": {
+        "type": "Http",
+        "inputs": {
+          "method": "PUT",
+          "uri": "__BYOK_LEDGER_BLOB_ENDPOINT__caller-usage/@{formatDateTime(utcNow(),'yyyy-MM')}/usage-@{formatDateTime(utcNow(),'ddTHHmmss')}.json",
+          "headers": { "Content-Type": "application/json", "x-ms-blob-type": "BlockBlob", "x-ms-version": "2023-11-03" },
+          "body": {
+            "kind": "caller-reference-cost-snapshot",
+            "period": "@{formatDateTime(utcNow(),'yyyy-MM')}",
+            "rate_snapshot": "__BYOK_RATE_SNAPSHOT_ID__",
+            "default_monthly_usd_target": 0,
+            "rows": "@body('QueryUsage')?['tables']?[0]?['rows']"
+          },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "https://storage.azure.com/",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": { "QueryUsage": [ "Succeeded" ] }
+      },
+      "WriteCollectionReceipt": {
+        "type": "Http",
+        "inputs": {
+          "method": "PUT",
+          "uri": "__BYOK_LEDGER_BLOB_ENDPOINT__reconciliation-receipts/collection/@{formatDateTime(utcNow(),'yyyy-MM/ddTHHmmssfff')}-@{workflow().run.name}.json",
+          "headers": { "Content-Type": "application/json", "x-ms-blob-type": "BlockBlob", "x-ms-version": "2023-11-03" },
+          "body": {
+            "kind": "caller-accounting-collection",
+            "period": "@{formatDateTime(utcNow(),'yyyy-MM')}",
+            "rate_candidate_written": true,
+            "caller_usage_written": true,
+            "apim_state_touched": false,
+            "cutoff_enabled": false,
+            "rate_snapshot": "__BYOK_RATE_SNAPSHOT_ID__"
+          },
+          "authentication": {
+            "type": "ManagedServiceIdentity",
+            "audience": "https://storage.azure.com/",
+            "identity": "__BYOK_RECONCILER_IDENTITY_RESOURCE_ID__"
+          },
+          "retryPolicy": { "type": "None" }
+        },
+        "runAfter": {
+          "WriteRateCandidate": [ "Succeeded" ],
+          "WriteCallerUsage": [ "Succeeded" ]
+        }
+      }
+    },
+    "outputs": {}
+  },
+  "kind": "Stateful"
+}

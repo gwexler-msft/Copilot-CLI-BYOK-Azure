@@ -1,0 +1,393 @@
+<policies>
+  <inbound>
+    <base />
+
+    <!-- ===== AUTH MODE: APIM SUBSCRIPTION KEY =====================================
+         This API is configured with subscriptionRequired=true and the subscription-key
+         parameter mapped to the 'api-key' header (see apim-foundry-api.bicep). Copilot CLI
+         BYOK 'azure' mode puts COPILOT_PROVIDER_API_KEY into the 'api-key' header, so the
+         per-developer APIM subscription key rides there and APIM validates it NATIVELY
+         (returning 401 on a missing/invalid key) BEFORE this policy runs. There is no
+         validate-jwt here; identity for telemetry/throttling comes from the subscription.
+         ============================================================================ -->
+
+    <!-- 1. Developer identity = the APIM subscription that authenticated the call. -->
+    <set-variable name="developerOid" value="@(context.Subscription?.Id ?? "unknown")" />
+    <set-variable name="developerUpn" value="@(context.Subscription?.Name ?? context.Subscription?.Id ?? "unknown")" />
+
+    <!-- 2. Requested model/deployment. TWO client conventions are supported:
+         (a) Our OpenAI-compatible SHORT path (/openai/v1/<op>): model is in the request BODY.
+         (b) Legacy / wizard Azure-OpenAI-native path (/openai/deployments/{model}/<op>?api-version=...):
+             the deployment is already in the URL. Honor it verbatim so client fleets provisioned
+             with the full deployment-scoped path keep working without reconfiguring. When the URL
+             carries the deployment we use it and skip auto-routing (an explicit deployment can't be
+             the 'auto' sentinel); the existing rewrite reconstructs the same deployment-scoped path. -->
+    <set-variable name="pathHasDeployment" value="@(context.Request.OriginalUrl.Path.ToLowerInvariant().Contains("/deployments/"))" />
+    <set-variable name="deploymentName" value="@{
+        try {
+            if ((bool)context.Variables["pathHasDeployment"]) {
+                var segs = context.Request.OriginalUrl.Path.Split('/');
+                for (int i = 0; i < segs.Length - 1; i++) {
+                    if (segs[i].ToLowerInvariant() == "deployments") { return segs[i + 1]; }
+                }
+            }
+            var body = context.Request.Body?.As<JObject>(preserveContent: true);
+            return (string)(body?["model"]?.ToString()) ?? "unknown";
+        } catch { return "unknown"; }
+    }" />
+
+    <!-- 2a. Guard: fail fast with 400 if we could not read a model name from the body. -->
+    <choose>
+      <when condition="@(string.IsNullOrEmpty((string)context.Variables["deploymentName"]) || (string)context.Variables["deploymentName"] == "unknown")">
+        <return-response>
+          <set-status code="400" reason="Could not determine model from request body" />
+          <set-header name="Content-Type" exists-action="override">
+            <value>application/json</value>
+          </set-header>
+          <set-body>{"error":{"code":"ModelNotSpecified","message":"Could not parse a 'model' field from the JSON request body. Ensure the body is valid JSON, e.g. {\"model\":\"&lt;deployment&gt;\",\"messages\":[...]}. (A common cause is shell quote mangling of the JSON payload.)"}}</set-body>
+        </return-response>
+      </when>
+    </choose>
+
+    <!-- Resolve auto sentinels before backend selection, metrics and request normalization. -->
+    <set-variable name="autoRouteClassifierBackend" value="foundry" />
+    <set-variable name="autoRouteClassifierAudience" value="{{foundry-mi-audience}}" />
+    <set-variable name="autoRouteClassifierBaseUrl" value="{{foundry-private-base-url}}" />
+    <include-fragment fragment-id="byok-auto-model-routing" />
+    <set-variable name="isFoundryModelRouter" value="@(
+        String.Equals(&quot;{{foundry-model-router-enabled}}&quot;, &quot;true&quot;, StringComparison.OrdinalIgnoreCase) &amp;&amp;
+        String.Equals((string)context.Variables[&quot;deploymentName&quot;], &quot;{{foundry-model-router-deployment}}&quot;, StringComparison.OrdinalIgnoreCase)
+    )" />
+
+    <!-- 2b. Backend selection. This is the DEFAULT route: traffic goes to Foundry (AIServices)
+         unless the requested model is pinned to the legacy AOAI backend via the
+         comma-separated {{aoai-pinned-models}} named value. -->
+    <set-variable name="routeToAoai" value="@{
+        if ((bool)context.Variables["isFoundryModelRouter"]) { return false; }
+        var pinned = "{{aoai-pinned-models}}".Split(new[]{','}, System.StringSplitOptions.RemoveEmptyEntries);
+        var model = ((string)context.Variables["deploymentName"]).Trim().ToLowerInvariant();
+        foreach (var m in pinned) { if (m.Trim().ToLowerInvariant() == model) { return true; } }
+        return false;
+    }" />
+    <!-- 2b-i. COMMERCIAL model routing (#118): if the requested model is in {{commercial-models}}
+         (comma-separated names/prefixes; '__none__'/empty = INERT), route this request to the
+         COMMERCIAL Foundry backend cross-cloud instead of the private Foundry, minting a
+         cross-tenant token for it (step 6). This is what lets the Copilot CLI
+         (azure provider, which can ONLY reach /openai) use commercial-only models (e.g. luna).
+         Commercial takes precedence over the AOAI pin. -->
+    <set-variable name="isCommercialModel" value="@{
+        if ((bool)context.Variables["isFoundryModelRouter"]) { return false; }
+        var list = "{{commercial-models}}";
+        if (string.IsNullOrWhiteSpace(list) || list == "__none__") { return false; }
+        var model = ((string)context.Variables["deploymentName"]).Trim().ToLowerInvariant();
+        return list.Split(new[]{','}, System.StringSplitOptions.RemoveEmptyEntries).Any(s => { var p = s.Trim().ToLowerInvariant(); return p.Length > 0 && p != "__none__" && (model == p || model.StartsWith(p)); });
+    }" />
+    <!-- 2b-ii. ANTHROPIC WIRE-FORMAT GUARD (replaces the #116 shim). An Anthropic model speaks the
+         native Messages API; this route exposes OpenAI-shaped surfaces only. The sentinel above
+         would happily send it to the commercial backend with an OpenAI body, which fails obscurely
+         at the backend - and the #120 capability check cannot catch it here because this route
+         validates against the PRIVATE Foundry map, which has no commercial Claude entries. So
+         explain and point at /anthropic instead of translating. Inert while
+         {{foundry-commercial-anthropic-models}} is '__none__'/empty. -->
+    <set-variable name="isAnthropicModel" value="@{
+        var list = "{{foundry-commercial-anthropic-models}}";
+        if (string.IsNullOrWhiteSpace(list) || list == "__none__") { return false; }
+        var model = ((string)context.Variables["deploymentName"]).Trim().ToLowerInvariant();
+        return list.Split(new[]{','}, System.StringSplitOptions.RemoveEmptyEntries).Any(s => { var p = s.Trim().ToLowerInvariant(); return p.Length > 0 && p != "__none__" && model.StartsWith(p); });
+    }" />
+    <choose>
+      <when condition="@((bool)context.Variables["isAnthropicModel"])">
+        <return-response>
+          <set-status code="400" reason="Anthropic model requires the Anthropic route" />
+          <set-header name="Content-Type" exists-action="override">
+            <value>application/json</value>
+          </set-header>
+          <set-body>@{
+              var model = ((string)context.Variables["deploymentName"]).Trim();
+              return "{\"error\":{\"code\":\"WireFormatMismatch\",\"message\":\"Model '" + model + "' is an Anthropic model and speaks the native Anthropic Messages API. This route serves OpenAI-shaped surfaces only and does not convert between wire formats. Send it to the '/anthropic' route instead: set COPILOT_PROVIDER_TYPE=anthropic and point COPILOT_PROVIDER_BASE_URL at the gateway's /anthropic path (the anthropic provider appends /v1/messages and sends the credential as x-api-key). The same subscription key works on both routes.\",\"model\":\"" + model + "\",\"expected_format\":\"anthropic.messages\",\"route\":\"/anthropic\"}}";
+          }</set-body>
+        </return-response>
+      </when>
+    </choose>
+
+    <set-variable name="backendName" value="@((bool)context.Variables["isCommercialModel"] ? "foundry-commercial" : ((bool)context.Variables["routeToAoai"] ? "aoai" : "foundry"))" />
+
+    <emit-metric name="copilot_byok_request" value="1" namespace="copilot.byok">
+      <dimension name="developer_oid" value="@((string)context.Variables["developerOid"])" />
+      <dimension name="developer_upn" value="@((string)context.Variables["developerUpn"])" />
+      <dimension name="deployment_name" value="@((string)context.Variables["deploymentName"])" />
+      <dimension name="backend" value="@((string)context.Variables["backendName"])" />
+      <dimension name="auto_route" value="@((string)context.Variables["autoDecision"])" />
+    </emit-metric>
+    <!-- Separate metric because APIM allows at most 5 custom dimensions per emit-metric policy. -->
+    <choose>
+      <when condition="@((bool)context.Variables["isAutoRoute"])">
+        <emit-metric name="copilot_byok_auto_route" value="1" namespace="copilot.byok">
+          <dimension name="developer_upn" value="@((string)context.Variables["developerUpn"])" />
+          <dimension name="deployment_name" value="@((string)context.Variables["deploymentName"])" />
+          <dimension name="auto_route" value="@((string)context.Variables["autoDecision"])" />
+          <dimension name="auto_route_reason" value="@((string)context.Variables["autoRouteReason"])" />
+          <dimension name="auto_length_band" value="@((string)context.Variables["autoLengthBand"])" />
+        </emit-metric>
+      </when>
+    </choose>
+
+    <!-- Token metrics for STREAMED responses (#126). The hand-rolled emit-metric pair in the
+         outbound section can only read a JSON body, so it never fires for text/event-stream — and
+         Copilot CLI / VS Code stream by default, which left most real traffic unmetered. This
+         built-in policy captures usage at the platform level for BOTH streaming and
+         non-streaming responses. Streaming needs stream_options.include_usage=true, which the
+         body-normalization step below already injects for chat-completions (the Responses API
+         reports usage natively in its terminal event, so no injection is needed there).
+         Additive for now: the existing copilot_byok_* token metrics keep working until the
+         dashboards migrate, at which point the outbound pair is removed to avoid double-count. -->
+    <llm-emit-token-metric namespace="copilot.byok">
+      <dimension name="developer_oid" value="@((string)context.Variables["developerOid"])" />
+      <dimension name="developer_upn" value="@((string)context.Variables["developerUpn"])" />
+      <dimension name="deployment_name" value="@((string)context.Variables["deploymentName"])" />
+      <dimension name="backend" value="@((string)context.Variables["backendName"])" />
+    </llm-emit-token-metric>
+
+    <!-- 3. Throttling lives at PRODUCT scope (apim-products.bicep): rate-limit-by-key,
+         azure-openai-token-limit (TPM), and quota-by-key, all keyed on the subscription.
+         The developer's product tier (e.g. byok-standard / byok-power) selects the numbers.
+         No rate-limit here so the product tier is authoritative. -->
+
+    <!-- 3b. Request-body normalization. Three transformations happen here over a single body
+         parse:
+         (a) Reasoning-model sampling-parameter strip and GPT-5.6 tool-call compatibility.
+             The gpt-5 / o1 / o3 / o4 model families
+             reject any non-default `temperature`, `top_p`, `presence_penalty`, or
+             `frequency_penalty` with `400 unsupported_value`. Generic OpenAI clients
+             (including VS Code Copilot) send these by default. Strip them silently when the
+             resolved deployment looks like a reasoning model so the model defaults apply.
+         (b) Compatibility-only: ask the backend to include a `usage` object on the FINAL
+             streamed chunk by injecting stream_options.include_usage=true into streaming
+             chat-completions bodies. Our telemetry does NOT depend on it (inbound
+             copilot_byok_request fires unconditionally and the outbound token parser degrades
+             to 0 when usage is absent) — this is parity with the GenAI/llm-* wizard
+             convention. The Responses API carries its own SSE response.completed usage event
+             and may reject unknown fields, so the stream_options injection is skipped on
+             /responses. Non-streaming or non-JSON bodies are forwarded unchanged. -->
+    <set-body>@{
+        try {
+            var body = context.Request.Body?.As<JObject>(preserveContent: true);
+            if (body == null) { return context.Request.Body?.As<string>(preserveContent: true); }
+            bool changed = false;
+            // Responses and managed routing select the deployment from body.model. Replace the
+            // APIM auto sentinel, and also populate the body for a legacy path-scoped router URL.
+            if ((bool)context.Variables["isAutoRoute"] ||
+                ((bool)context.Variables["isFoundryModelRouter"] &amp;&amp; (bool)context.Variables["pathHasDeployment"])) {
+              body["model"] = (string)context.Variables["deploymentName"];
+              changed = true;
+            }
+            // Copilot clients may add this GitHub service extension. Native Azure OpenAI /
+            // Foundry endpoints reject it as an unrecognized request argument.
+            if (body.Remove("snippy")) { changed = true; }
+            // (a) Reasoning-model normalization. gpt-5 / o1 / o3 / o4 reject non-default
+            //     sampling params AND require `max_completion_tokens` instead of the legacy
+            //     `max_tokens`. Generic OpenAI clients (Copilot CLI, llm CLI, etc.) send
+            //     `max_tokens` regardless of model, so we transparently remap it.
+            var model = (context.Variables.ContainsKey("deploymentName") ? (string)context.Variables["deploymentName"] : "").ToLowerInvariant();
+            var path = context.Request.OriginalUrl.Path.ToLowerInvariant();
+            bool isReasoning = model.StartsWith("gpt-5") || model.StartsWith("o1") || model.StartsWith("o3") || model.StartsWith("o4");
+            if (isReasoning) {
+                foreach (var p in new[] { "temperature", "top_p", "presence_penalty", "frequency_penalty" }) {
+                    if (body.Remove(p)) { changed = true; }
+                }
+                // Remap max_tokens -> max_completion_tokens when client sent the legacy name.
+                // If the client already supplied max_completion_tokens, drop the redundant
+                // max_tokens to avoid the backend's 400 unsupported_parameter error.
+                var maxTok = body["max_tokens"];
+                if (maxTok != null) {
+                    if (body["max_completion_tokens"] == null) {
+                        body["max_completion_tokens"] = maxTok;
+                    }
+                    body.Remove("max_tokens");
+                    changed = true;
+                }
+            }
+            var tools = body["tools"] as JArray;
+            if (model.StartsWith("gpt-5.6") &amp;&amp; path.EndsWith("/chat/completions") &amp;&amp; tools != null &amp;&amp; tools.Count > 0 &amp;&amp;
+                !string.Equals((string)body["reasoning_effort"], "none", System.StringComparison.OrdinalIgnoreCase)) {
+                body["reasoning_effort"] = "none";
+                changed = true;
+            }
+            // (b) stream_options.include_usage injection (chat-completions only).
+            if (!path.EndsWith("/responses")) {
+                var stream = body["stream"];
+                if (stream != null && stream.Type == JTokenType.Boolean && (bool)stream) {
+                    var opts = body["stream_options"] as JObject;
+                    if (opts == null) { opts = new JObject(); body["stream_options"] = opts; }
+                    opts["include_usage"] = true;
+                    changed = true;
+                }
+            }
+            return changed ? body.ToString() : context.Request.Body?.As<string>(preserveContent: true);
+        } catch {
+            return context.Request.Body?.As<string>(preserveContent: true);
+        }
+    }</set-body>
+
+    <!-- 4. Strip the dev's credential before going to the backend. APIM normally removes the
+         subscription-key header itself, but we delete both for belt-and-suspenders. -->
+    <set-header name="api-key" exists-action="delete" />
+    <set-header name="Authorization" exists-action="delete" />
+    <set-header name="x-policy-id" exists-action="delete" />
+
+    <!-- 5. Determine the AOAI-style operation from the path (common to both backends).
+         '/responses' is the VS Code 1.122 Custom Endpoint Responses route — the policy
+         later rewrites it to the account-root /openai/v1/responses (not deployment-scoped). -->
+    <set-variable name="aoaiOp" value="@{
+        var p = context.Request.OriginalUrl.Path.ToLowerInvariant();
+        if (p.EndsWith("/chat/completions")) { return "chat/completions"; }
+        if (p.EndsWith("/embeddings")) { return "embeddings"; }
+        if (p.EndsWith("/responses")) { return "responses"; }
+        return "completions";
+    }" />
+    <include-fragment fragment-id="byok-reject-legacy-completions" />
+
+    <!-- 5b. Model API-type capability validation (issue #119 Phase 2 / #120). When the discovered
+         {{foundry-model-types}} map is populated, reject a request whose requested surface (aoaiOp)
+         the resolved model does not support, with a typed error naming the surfaces it DOES support.
+         STRICTLY INERT when the map is '{}' (default) or the model is absent from it (unknown models
+         pass through unchanged), and never blocks on a parse error — so this cannot break traffic
+         until discovery (scripts/discover-model-types) populates the named value. The map is loaded
+         into a variable via a plain attribute (not an @() expression) so JSON quotes in the named
+         value do not have to be C#-escaped. 'completions' is treated as satisfied by a model's
+         chat/completions capability (legacy alias). -->
+    <set-variable name="modelTypesJson" value="{{foundry-model-types}}" />
+    <choose>
+      <when condition="@{
+          try {
+              var raw = context.Variables.ContainsKey("modelTypesJson") ? (string)context.Variables["modelTypesJson"] : "";
+              if (string.IsNullOrWhiteSpace(raw) || raw.Trim() == "{}") { return false; }
+              var map = Newtonsoft.Json.Linq.JObject.Parse(raw);
+              var model = ((string)context.Variables["deploymentName"]).Trim();
+              var entry = map[model] as Newtonsoft.Json.Linq.JArray;
+              if (entry == null) { return false; }
+              var op = (string)context.Variables["aoaiOp"];
+              var needle = op == "completions" ? "chat/completions" : op;
+              foreach (var t in entry) {
+                  if (((string)t).Equals(needle, System.StringComparison.OrdinalIgnoreCase)) { return false; }
+              }
+              return true;
+          } catch { return false; }
+      }">
+        <return-response>
+          <set-status code="400" reason="Unsupported API type for model" />
+          <set-header name="Content-Type" exists-action="override">
+            <value>application/json</value>
+          </set-header>
+          <set-body>@{
+              var model = ((string)context.Variables["deploymentName"]).Trim();
+              var op = (string)context.Variables["aoaiOp"];
+              string supported = "[]";
+              string supportedText = "";
+              try {
+                  var map = Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["modelTypesJson"]);
+                  var entry = map[model] as Newtonsoft.Json.Linq.JArray;
+                  if (entry != null) {
+                      supported = entry.ToString(Newtonsoft.Json.Formatting.None);
+                      var parts = new System.Collections.Generic.List<string>();
+                      foreach (var t in entry) { parts.Add((string)t); }
+                      supportedText = string.Join(", ", parts);
+                  }
+              } catch { }
+              return "{\"error\":{\"code\":\"UnsupportedApiTypeForModel\",\"message\":\"Model '" + model + "' does not support the '" + op + "' API surface on this route. Supported surfaces: " + supportedText + ".\",\"model\":\"" + model + "\",\"requested_type\":\"" + op + "\",\"supported_types\":" + supported + "}}";
+          }</set-body>
+        </return-response>
+      </when>
+    </choose>
+
+    <!-- 6. Mint a managed identity token for the chosen backend and route to it.
+         Both surfaces share the OpenAI-compatible MI audience (cognitiveservices.azure.*),
+         but keep them as separate named values so they can diverge later. -->
+    <choose>
+      <!-- Managed Model Router is deployed only on the primary Foundry account. Do not send it to
+           a secondary member when the APIM backend pool is enabled. -->
+      <when condition="@((bool)context.Variables["isFoundryModelRouter"])">
+        <authentication-managed-identity resource="{{foundry-model-router-audience}}" />
+        <set-backend-service backend-id="foundry" />
+      </when>
+      <!-- COMMERCIAL model (#118): reach the commercial Foundry cross-cloud with a SEPARATE backend
+           credential selected by {{foundry-commercial-auth-mode}} (the /anthropic route runs the
+           identical block and shares the same token cache keys). The caller api-key/JWT was
+           already stripped above and is NEVER forwarded. Inert unless the model is in
+           {{commercial-models}}. -->
+      <when condition="@((bool)context.Variables["isCommercialModel"])">
+        <set-variable name="byokCommercialErrorFormat" value="openai" />
+        <include-fragment fragment-id="byok-commercial-backend-credential" />
+      </when>
+      <when condition="@((bool)context.Variables["routeToAoai"])">
+        <authentication-managed-identity resource="{{aoai-mi-audience}}" />
+        <set-backend-service backend-id="{{aoai-backend-id}}" />
+      </when>
+      <otherwise>
+        <authentication-managed-identity resource="{{foundry-mi-audience}}" />
+        <set-backend-service backend-id="{{foundry-backend-id}}" />
+      </otherwise>
+    </choose>
+
+    <!-- 7. Rewrite the OpenAI-style /v1/<op> path to the data-plane path the backend
+         expects. Chat/Completions/Embeddings are deployment-scoped:
+           /openai/deployments/{model}/<op>
+         Responses is account-root + versionless (v1):
+           /openai/v1/responses
+         Managed Model Router uses the versionless account-root v1 path for both supported APIs;
+         the model-router deployment name stays in the request body. -->
+    <choose>
+      <when condition="@((bool)context.Variables["isFoundryModelRouter"])">
+        <rewrite-uri template="@("/openai/v1/" + (string)context.Variables["aoaiOp"])" copy-unmatched-params="true" />
+        <set-query-parameter name="api-version" exists-action="delete" />
+      </when>
+      <when condition="@((string)context.Variables["aoaiOp"] == "responses")">
+        <rewrite-uri template="/openai/v1/responses" copy-unmatched-params="true" />
+      </when>
+      <otherwise>
+        <rewrite-uri template="@("/openai/deployments/" + (string)context.Variables["deploymentName"] + "/" + (string)context.Variables["aoaiOp"])" copy-unmatched-params="true" />
+      </otherwise>
+    </choose>
+
+    <!-- 8. Force a known-good api-version for deployment-scoped paths only.
+         The /openai/v1/responses surface is versionless ("v1 GA") and REJECTS a dated
+         api-version with HTTP 400 'API version not supported' — skip it for Responses calls. -->
+    <choose>
+      <when condition="@(!(bool)context.Variables["isFoundryModelRouter"] &amp;&amp; (string)context.Variables["aoaiOp"] != "responses")">
+        <set-query-parameter name="api-version" exists-action="override">
+          <value>@((bool)context.Variables["isCommercialModel"] ? "{{foundry-commercial-api-version}}" : "{{aoai-default-api-version}}")</value>
+        </set-query-parameter>
+      </when>
+    </choose>
+  </inbound>
+
+  <backend>
+    <!-- In-request failover. A pooled backend's circuit breaker isolates a region ACROSS
+         requests; this <retry> covers the SAME request: on a transient 429/5xx, re-run
+         <forward-request>, which re-selects the next healthy pool member (honoring priority
+         tiers / weights). No-op for a single Url backend, so it is safe in every deployment.
+         buffer-request-body keeps the body available for the resend. -->
+    <retry condition="@(context.Response != null && (context.Response.StatusCode == 429 || context.Response.StatusCode >= 500))" count="2" interval="0" first-fast-retry="true">
+      <forward-request buffer-request-body="true" />
+    </retry>
+  </backend>
+
+  <outbound>
+    <base />
+    <include-fragment fragment-id="byok-adapt-legacy-completions-response" />
+    <include-fragment fragment-id="byok-backend-client-error-diagnostics" />
+
+    <!-- Token metrics now come from the built-in llm-emit-token-metric policy in <inbound> (#126).
+         The hand-rolled pair that used to live here read context.Response.Body, which only works for
+         a JSON body, so it never fired for streamed (text/event-stream) responses — and Copilot CLI
+         / VS Code stream by default, leaving most real traffic unmetered. The built-in policy covers
+         streaming and non-streaming alike, so this block is removed rather than kept alongside it
+         (running both would double-count every non-streaming request). -->
+  </outbound>
+
+  <on-error>
+    <base />
+    <include-fragment fragment-id="byok-client-disconnect-diagnostics" />
+    <include-fragment fragment-id="byok-caller-token-throttle-guidance" />
+  </on-error>
+</policies>

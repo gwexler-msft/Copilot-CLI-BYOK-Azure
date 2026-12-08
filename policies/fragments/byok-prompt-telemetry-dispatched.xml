@@ -1,0 +1,12 @@
+<fragment>
+  <choose>
+    <when condition="@(context.Variables.ContainsKey(&quot;byokPromptDispatched&quot;) &amp;&amp; (bool)context.Variables[&quot;byokPromptDispatched&quot;] &amp;&amp; !context.Variables.ContainsKey(&quot;byokPromptDispatchEmitted&quot;))">
+      <set-variable name="byokPromptDispatchEmitted" value="@(true)" />
+      <emit-metric name="copilot_byok_inference_dispatched" value="1" namespace="copilot.byok.prompt">
+        <dimension name="tier" value="@((string)context.Variables[&quot;byokPromptTier&quot;])" />
+        <dimension name="gateway_attachment" value="@((string)context.Variables[&quot;byokPromptGatewayAttachment&quot;])" />
+        <dimension name="client_file_context" value="@((string)context.Variables[&quot;byokPromptClientFileContext&quot;])" />
+      </emit-metric>
+    </when>
+  </choose>
+</fragment>

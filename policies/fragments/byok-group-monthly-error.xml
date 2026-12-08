@@ -1,0 +1,49 @@
+<fragment>
+  <choose id="byok-group-monthly-error-response">
+    <when condition="@(context.Response != null &amp;&amp; context.Response.StatusCode == 403 &amp;&amp; context.LastError != null &amp;&amp; !string.IsNullOrEmpty(context.LastError.PolicyId) &amp;&amp; context.LastError.PolicyId.StartsWith(&quot;byok-group-monthly-&quot;, StringComparison.Ordinal) &amp;&amp; context.LastError.Reason != &quot;ExpressionValueEvaluationFailure&quot; &amp;&amp; !(context.Variables.ContainsKey(&quot;byokGroupMonthlyErrorHandled&quot;) &amp;&amp; context.Variables[&quot;byokGroupMonthlyErrorHandled&quot;] is bool &amp;&amp; (bool)context.Variables[&quot;byokGroupMonthlyErrorHandled&quot;]))">
+      __BYOK_GROUP_MONTHLY_STATE__
+      <choose>
+        <when condition="@(!string.IsNullOrEmpty((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;]))">
+          <set-status code="403" reason="Monthly group token allowance exceeded" />
+          __BYOK_GROUP_MONTHLY_HEADERS__
+          <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+          <set-header name="Cache-Control" exists-action="override"><value>no-store</value></set-header>
+          <set-header name="Retry-After" exists-action="override"><value>@(Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"])["retry_after_seconds"].ToString(Newtonsoft.Json.Formatting.None))</value></set-header>
+          <set-body>@{
+            var state = Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"]);
+            var group = (string)state["group"];
+            var quota = (long)state["token_limit"];
+            var reset = ((DateTime)state["reset_at_utc"]).ToString("s") + "Z";
+            var quotaText = System.Text.RegularExpressions.Regex.Replace(state["token_limit"].ToString(Newtonsoft.Json.Formatting.None), @"\B(?=([0-9]{3})+(?![0-9]))", ",");
+            var message = "The request exceeds the remaining monthly token allowance for group '" + group
+                + "' (" + quotaText
+                + " tokens per UTC calendar month). The allowance resets at " + reset
+                + ". Reduce the request size, wait until the reset, or contact your administrator.";
+            var error = new Newtonsoft.Json.Linq.JObject {
+              { "code", "GroupMonthlyTokenQuotaExceeded" },
+              { "type", "insufficient_quota" },
+              { "message", message },
+              { "param", Newtonsoft.Json.Linq.JValue.CreateNull() },
+              { "group", group },
+              { "token_limit", quota },
+              { "quota_period", (string)state["quota_period"] },
+              { "reset_at_utc", reset },
+              { "retry_after_seconds", (long)state["retry_after_seconds"] },
+              { "retry_after_source", (string)state["retry_after_source"] }
+            };
+            return new Newtonsoft.Json.Linq.JObject { { "error", error } }.ToString(Newtonsoft.Json.Formatting.None);
+          }</set-body>
+          <choose>
+            <when condition="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;])[&quot;retry_after_source&quot;] == &quot;calendar_reset_estimate&quot;)">
+              <trace source="byok-group-monthly-quota" severity="information"><message>APIM retry metadata was unavailable or invalid; Retry-After uses the configured UTC calendar-reset estimate.</message></trace>
+            </when>
+          </choose>
+        </when>
+        <otherwise>
+          <trace source="byok-group-monthly-quota" severity="error"><message>Monthly group quota error metadata is unavailable or invalid. The original error response was preserved.</message></trace>
+        </otherwise>
+      </choose>
+      <set-variable name="byokGroupMonthlyErrorHandled" value="@(true)" />
+    </when>
+  </choose>
+</fragment>

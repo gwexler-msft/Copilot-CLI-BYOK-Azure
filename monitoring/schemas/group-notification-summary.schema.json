@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "In-memory group-notification summary v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "scopeAlias", "runId", "configurationSha256", "period", "generatedUtc", "status", "catalogGroupCount", "groups", "warnings", "credentialPoolBasis", "provesQuotaRemaining", "provesBilledSpend", "completeMonthlyCoverageProven"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "apim-group-notification-summary" },
+    "scopeAlias": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+    "runId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,95}$" },
+    "configurationSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+    "period": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["month", "fromUtc", "untilUtcExclusive"],
+      "properties": {
+        "month": { "type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$" },
+        "fromUtc": { "type": "string", "format": "date-time" },
+        "untilUtcExclusive": { "type": "string", "format": "date-time" }
+      }
+    },
+    "generatedUtc": { "type": "string", "format": "date-time" },
+    "status": { "enum": ["Observed", "Partial", "NoData"] },
+    "catalogGroupCount": { "type": "integer", "minimum": 1 },
+    "groups": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tier", "displayName", "status", "sourceAllowancePerPool", "observedInputTokens", "observedOutputTokens", "observedTokens"],
+        "properties": {
+          "tier": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,79}$" },
+          "displayName": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "status": { "enum": ["Observed", "Partial", "NoData"] },
+          "sourceAllowancePerPool": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+          "observedInputTokens": { "$ref": "#/definitions/count" },
+          "observedOutputTokens": { "$ref": "#/definitions/count" },
+          "observedTokens": { "$ref": "#/definitions/count" }
+        }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string", "maxLength": 4096 } },
+    "credentialPoolBasis": { "const": "CombinedObservationsIndependentPools" },
+    "provesQuotaRemaining": { "const": false },
+    "provesBilledSpend": { "const": false },
+    "completeMonthlyCoverageProven": { "const": false }
+  },
+  "definitions": {
+    "count": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 }
+  }
+}

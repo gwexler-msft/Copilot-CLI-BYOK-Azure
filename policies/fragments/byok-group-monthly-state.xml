@@ -1,0 +1,101 @@
+<fragment>
+  <set-variable name="byokGroupMonthlyResponse" value="@{
+    object quotaValue;
+    object counterValue;
+    object startedValue;
+    if (!context.Variables.TryGetValue(&quot;byokGroupMonthlyTokenQuota&quot;, out quotaValue)
+        || !(quotaValue is int) || (int)quotaValue &lt;= 0
+        || !context.Variables.TryGetValue(&quot;byokGroupMonthlyCounterKey&quot;, out counterValue)
+        || !(counterValue is string)
+        || !context.Variables.TryGetValue(&quot;byokGroupMonthlyQuotaStartedUtc&quot;, out startedValue)
+        || !(startedValue is DateTime)) { return &quot;&quot;; }
+    var quota = (int)quotaValue;
+    var counter = (string)counterValue;
+    var prefix = &quot;byok:group-monthly-tokens:&quot;;
+    if (!counter.StartsWith(prefix, StringComparison.Ordinal) || counter.Length == prefix.Length) { return &quot;&quot;; }
+    var group = counter.Substring(prefix.Length);
+    var started = (DateTime)startedValue;
+    var now = DateTime.UtcNow;
+    if (started.Year == 1 || started.Year == 9999 || now.Year == 1 || now.Year == 9999
+        || context.Response == null) { return &quot;&quot;; }
+    var reset = new DateTime(started.Year, started.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1);
+    var poolSurface = context.Subscription != null ? &quot;native&quot; : &quot;unknown&quot;;
+    object authMethodValue;
+    if (context.Variables.TryGetValue(&quot;callerAuthMethod&quot;, out authMethodValue) &amp;&amp; authMethodValue is string) {
+      var authMethod = (string)authMethodValue;
+      if (authMethod == &quot;subscriptionKey&quot;) { poolSurface = &quot;native&quot;; }
+      else if (authMethod == &quot;entraJwt&quot; || authMethod == &quot;oktaJwt&quot;) { poolSurface = &quot;jwt&quot;; }
+    }
+    var retry = Math.Max(0L, (long)Math.Ceiling((reset - now).TotalSeconds));
+    var retrySource = &quot;calendar_reset_estimate&quot;;
+    var quotaError = context.Response.StatusCode == 403;
+    long remaining = 0;
+    var warning = 0;
+    double percent = 0;
+    if (quotaError) {
+      object retryValue;
+      long platformRetry;
+      var retryText = context.Variables.TryGetValue(&quot;byokGroupMonthlyRetryAfter&quot;, out retryValue)
+          &amp;&amp; (retryValue is int || retryValue is long || retryValue is string) ? Convert.ToString(retryValue) : &quot;&quot;;
+      if (System.Text.RegularExpressions.Regex.IsMatch(retryText, @&quot;\A[0-9]+\z&quot;)
+          &amp;&amp; long.TryParse(retryText, out platformRetry)
+          &amp;&amp; platformRetry &lt;= int.MaxValue) {
+        retry = platformRetry;
+        retrySource = &quot;apim_variable&quot;;
+      } else {
+        string[] values;
+        if (context.Response.Headers.TryGetValue(&quot;Retry-After&quot;, out values) &amp;&amp; values != null &amp;&amp; values.Length == 1
+            &amp;&amp; !string.IsNullOrEmpty(values[0])
+            &amp;&amp; System.Text.RegularExpressions.Regex.IsMatch(values[0], @&quot;\A[0-9]+\z&quot;)
+            &amp;&amp; long.TryParse(values[0], out platformRetry)
+            &amp;&amp; platformRetry &lt;= int.MaxValue) {
+          retry = platformRetry;
+          retrySource = &quot;apim_header&quot;;
+        }
+      }
+      if (retrySource != &quot;calendar_reset_estimate&quot; &amp;&amp; retry &lt; (DateTime.MaxValue - now).TotalSeconds) {
+        var hint = now.AddSeconds(retry);
+        if (hint.Year != 9999) {
+          var floor = new DateTime(hint.Year, hint.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+          var ceiling = floor.AddMonths(1);
+          if (Math.Abs((hint - floor).TotalSeconds) &lt;= 60) { reset = floor; }
+          else if (Math.Abs((ceiling - hint).TotalSeconds) &lt;= 60) { reset = ceiling; }
+        }
+      }
+    } else {
+      object remainingValue;
+      if (context.Response.StatusCode &lt; 200 || context.Response.StatusCode &gt;= 300
+          || !context.Variables.TryGetValue(&quot;byokGroupMonthlyTokensRemaining&quot;, out remainingValue)
+          || !(remainingValue is int || remainingValue is long || remainingValue is string)) { return &quot;&quot;; }
+      if (remainingValue is int) { remaining = (int)remainingValue; }
+      else if (remainingValue is long) { remaining = (long)remainingValue; }
+      else {
+        var text = (string)remainingValue;
+        if (text == null || !System.Text.RegularExpressions.Regex.IsMatch(text, @&quot;\A[+-]?[0-9]+\z&quot;)) { return &quot;&quot;; }
+        var magnitudeText = text[0] == '-' || text[0] == '+' ? text.Substring(1) : text;
+        decimal magnitude;
+        if (!decimal.TryParse(magnitudeText, out magnitude)) { return &quot;&quot;; }
+        var signed = text[0] == '-' ? -magnitude : magnitude;
+        if (signed &lt; long.MinValue || signed &gt; long.MaxValue) { return &quot;&quot;; }
+        remaining = (long)signed;
+      }
+      var used = (long)quota - Math.Min((long)quota, Math.Max(0L, remaining));
+      percent = (double)used * 100 / quota;
+      warning = used * 100 &gt;= (long)quota * __BYOK_GROUP_WARNING_HIGH__ ? __BYOK_GROUP_WARNING_HIGH__
+          : used * 100 &gt;= (long)quota * __BYOK_GROUP_WARNING_MIDDLE__ ? __BYOK_GROUP_WARNING_MIDDLE__
+          : used * 100 &gt;= (long)quota * __BYOK_GROUP_WARNING_LOW__ ? __BYOK_GROUP_WARNING_LOW__ : 0;
+    }
+    /* Sortable formatting is culture-invariant; reset is always UTC. */
+    return new Newtonsoft.Json.Linq.JObject {
+      { &quot;group&quot;, group },
+      { &quot;pool_surface&quot;, poolSurface },
+      { &quot;token_limit&quot;, quota },
+      { &quot;quota_period&quot;, reset.AddMonths(-1).ToString(&quot;s&quot;).Substring(0, 7) },
+      { &quot;reset_at_utc&quot;, reset.ToString(&quot;s&quot;) + &quot;Z&quot; },
+      { &quot;retry_after_seconds&quot;, retry },
+      { &quot;retry_after_source&quot;, retrySource },
+      { &quot;usage_percent_estimate&quot;, quotaError ? Newtonsoft.Json.Linq.JValue.CreateNull() : new Newtonsoft.Json.Linq.JValue(percent) },
+      { &quot;warning_threshold_percent&quot;, warning }
+    }.ToString(Newtonsoft.Json.Formatting.None);
+  }" />
+</fragment>

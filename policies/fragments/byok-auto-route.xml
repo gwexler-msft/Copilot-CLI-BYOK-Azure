@@ -1,0 +1,217 @@
+<fragment>
+  <!-- Callers supply the classifier backend label, audience, base URL and JSON parameters.
+       Keep the existing output variables for downstream routing, rewriting and metrics. -->
+  <set-variable name="autoDecision" value="none" />
+  <set-variable name="autoRouteReason" value="none" />
+  <set-variable name="autoTextLength" value="0" />
+  <set-variable name="autoLengthBand" value="none" />
+  <set-variable name="autoIsCoding" value="false" />
+  <set-variable name="isAutoRoute" value="@{
+    var deploymentNameLower = ((string)context.Variables[&quot;deploymentName&quot;]).Trim().ToLowerInvariant();
+    return &quot;{{auto-route-sentinel}}&quot;.Split(',').Any(s =&gt; s.Trim().ToLowerInvariant() == deploymentNameLower);
+  }" />
+  <choose>
+    <when condition="@((bool)context.Variables[&quot;isAutoRoute&quot;])">
+      <set-variable name="autoPromptText" value="@{
+        try {
+          var body = context.Request.Body?.As&lt;JObject&gt;(preserveContent: true);
+          if (body == null) { return &quot;&quot;; }
+          var sb = new System.Text.StringBuilder();
+          var msgs = body[&quot;messages&quot;] as JArray;
+          if (msgs != null) {
+            foreach (var m in msgs) {
+              var content = m[&quot;content&quot;];
+              if (content == null) { continue; }
+              if (content.Type == JTokenType.String) { sb.Append((string)content); sb.Append('\n'); }
+              else if (content.Type == JTokenType.Array) {
+                foreach (var part in (JArray)content) {
+                  var t = part[&quot;text&quot;];
+                  if (t != null &amp;&amp; t.Type == JTokenType.String) { sb.Append((string)t); sb.Append('\n'); }
+                }
+              }
+            }
+          }
+          var input = body[&quot;input&quot;];
+          if (input != null) {
+            if (input.Type == JTokenType.String) { sb.Append((string)input); sb.Append('\n'); }
+            else if (input.Type == JTokenType.Array) {
+              foreach (var item in (JArray)input) {
+                if (item.Type == JTokenType.String) { sb.Append((string)item); sb.Append('\n'); continue; }
+                var content = item[&quot;content&quot;];
+                if (content == null) { continue; }
+                if (content.Type == JTokenType.String) { sb.Append((string)content); sb.Append('\n'); }
+                else if (content.Type == JTokenType.Array) {
+                  foreach (var part in (JArray)content) {
+                    var t = part[&quot;text&quot;] ?? part[&quot;input_text&quot;] ?? part[&quot;output_text&quot;];
+                    if (t != null &amp;&amp; t.Type == JTokenType.String) { sb.Append((string)t); sb.Append('\n'); }
+                  }
+                }
+              }
+            }
+          }
+          return sb.ToString();
+        } catch { return &quot;&quot;; }
+      }" />
+      <!-- Classify the last user turn, not the client's system prompt or workspace context. -->
+      <set-variable name="autoUserText" value="@{
+        try {
+          var body = context.Request.Body?.As&lt;JObject&gt;(preserveContent: true);
+          if (body == null) { return &quot;&quot;; }
+          var msgs = body[&quot;messages&quot;] as JArray;
+          if (msgs != null) {
+            for (int i = msgs.Count - 1; i &gt;= 0; i--) {
+              var roleTok = msgs[i][&quot;role&quot;];
+              var role = roleTok == null ? &quot;&quot; : ((string)roleTok).ToLowerInvariant();
+              if (role != &quot;user&quot;) { continue; }
+              var content = msgs[i][&quot;content&quot;];
+              if (content == null) { return &quot;&quot;; }
+              if (content.Type == JTokenType.String) { return (string)content; }
+              if (content.Type == JTokenType.Array) {
+                var sb = new System.Text.StringBuilder();
+                foreach (var part in (JArray)content) {
+                  var t = part[&quot;text&quot;] ?? part[&quot;input_text&quot;] ?? part[&quot;output_text&quot;];
+                  if (t != null &amp;&amp; t.Type == JTokenType.String) { sb.Append((string)t); sb.Append('\n'); }
+                }
+                return sb.ToString();
+              }
+              return &quot;&quot;;
+            }
+            return &quot;&quot;;
+          }
+          var input = body[&quot;input&quot;];
+          if (input != null) {
+            if (input.Type == JTokenType.String) { return (string)input; }
+            if (input.Type == JTokenType.Array) {
+              var arr = (JArray)input;
+              for (int i = arr.Count - 1; i &gt;= 0; i--) {
+                var item = arr[i];
+                if (item.Type == JTokenType.String) { return (string)item; }
+                var roleTok = item[&quot;role&quot;];
+                if (roleTok != null &amp;&amp; ((string)roleTok).ToLowerInvariant() != &quot;user&quot;) { continue; }
+                var content = item[&quot;content&quot;];
+                if (content == null) { continue; }
+                if (content.Type == JTokenType.String) { return (string)content; }
+                if (content.Type == JTokenType.Array) {
+                  var sb = new System.Text.StringBuilder();
+                  foreach (var part in (JArray)content) {
+                    var t = part[&quot;text&quot;] ?? part[&quot;input_text&quot;] ?? part[&quot;output_text&quot;];
+                    if (t != null &amp;&amp; t.Type == JTokenType.String) { sb.Append((string)t); sb.Append('\n'); }
+                  }
+                  return sb.ToString();
+                }
+              }
+            }
+          }
+          return &quot;&quot;;
+        } catch { return &quot;&quot;; }
+      }" />
+      <set-variable name="autoTextLength" value="@{
+        var sizeUser = (string)context.Variables[&quot;autoUserText&quot;];
+        var sizeText = string.IsNullOrWhiteSpace(sizeUser) ? (string)context.Variables[&quot;autoPromptText&quot;] : sizeUser;
+        return sizeText.Length;
+      }" />
+      <set-variable name="autoLengthBand" value="@{
+        int len = (int)context.Variables[&quot;autoTextLength&quot;];
+        int threshold = int.Parse(&quot;{{auto-route-length-threshold}}&quot;);
+        int band = int.Parse(&quot;{{auto-route-ambiguous-band}}&quot;);
+        if (len &lt; threshold - band) { return &quot;short&quot;; }
+        if (len &gt;= threshold + band) { return &quot;long&quot;; }
+        return &quot;ambiguous&quot;;
+      }" />
+      <set-variable name="autoIsCoding" value="@{
+        var text = (string)context.Variables[&quot;autoUserText&quot;];
+        if (string.IsNullOrWhiteSpace(text)) { text = (string)context.Variables[&quot;autoPromptText&quot;]; }
+        if (string.IsNullOrEmpty(text)) { return false; }
+        var rx = new System.Text.RegularExpressions.Regex(@&quot;```|=&gt;|@@ |(^|\n)\s*(def |class |function |func |import |from |#include|public |private |protected |const |let |var |return |if \(|for \(|while \()|;\s*\n|\{\s*\n|\}\s*\n|Traceback|Exception|\.(py|ts|js|tsx|jsx|cs|java|go|rb|cpp|rs|sql|sh|ps1|ya?ml|html|css)\b&quot;, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return rx.IsMatch(text);
+      }" />
+      <set-variable name="autoRouteReason" value="@((bool)context.Variables[&quot;autoIsCoding&quot;] ? &quot;coding&quot; : (string)context.Variables[&quot;autoLengthBand&quot;])" />
+      <set-variable name="autoDecision" value="@{
+        bool coding = (bool)context.Variables[&quot;autoIsCoding&quot;];
+        var lengthBand = (string)context.Variables[&quot;autoLengthBand&quot;];
+        if (coding) { return &quot;full&quot;; }
+        if (lengthBand == &quot;long&quot;) { return &quot;full&quot;; }
+        if (lengthBand == &quot;short&quot;) { return &quot;mini&quot;; }
+        return &quot;ambiguous&quot;;
+      }" />
+      <choose>
+        <when condition="@((string)context.Variables[&quot;autoDecision&quot;] == &quot;ambiguous&quot; &amp;&amp; &quot;{{auto-route-classifier-enabled}}&quot;.ToLowerInvariant() == &quot;true&quot;)">
+          <authentication-managed-identity resource="@((string)context.Variables[&quot;byokAutoRouteClassifierAudience&quot;])" output-token-variable-name="autoClassifierToken" ignore-error="true" />
+          <send-request mode="new" response-variable-name="autoClassifierResp" timeout="8" ignore-error="true">
+            <set-url>@((string)context.Variables["byokAutoRouteClassifierBaseUrl"] + "/openai/deployments/{{auto-route-classifier-deployment}}/chat/completions?api-version={{aoai-default-api-version}}")</set-url>
+            <set-method>POST</set-method>
+            <set-header name="Authorization" exists-action="override">
+              <value>@("Bearer " + (string)context.Variables["autoClassifierToken"])</value>
+            </set-header>
+            <set-header name="Content-Type" exists-action="override">
+              <value>application/json</value>
+            </set-header>
+            <set-body>@{
+              var prompt = (string)context.Variables["autoUserText"];
+              if (string.IsNullOrWhiteSpace(prompt)) { prompt = (string)context.Variables["autoPromptText"]; }
+              if (prompt.Length &gt; 4000) { prompt = prompt.Substring(0, 4000); }
+              var payload = new JObject(
+                new JProperty("messages", new JArray(
+                  new JObject(new JProperty("role", "system"), new JProperty("content", "You are a routing classifier. Reply with exactly one lowercase word and nothing else: simple or complex. complex = coding, debugging, multi-step reasoning, or long/technical context; simple = short factual or conversational requests.")),
+                  new JObject(new JProperty("role", "user"), new JProperty("content", prompt))
+                ))
+              );
+              foreach (var parameter in JObject.Parse((string)context.Variables["byokAutoRouteClassifierParameters"]).Properties()) {
+                payload.Add(parameter.Name, parameter.Value);
+              }
+              return payload.ToString();
+            }</set-body>
+          </send-request>
+          <!-- Preserve the response for label parsing and classifier-token accounting. -->
+          <set-variable name="autoClassifierDiag" value="@{
+            try {
+              var resp = (IResponse)context.Variables[&quot;autoClassifierResp&quot;];
+              if (resp == null) { return &quot;noresp&quot;; }
+              if (resp.StatusCode != 200) { return &quot;http&quot; + resp.StatusCode; }
+              var j = resp.Body.As&lt;JObject&gt;(true);
+              var c = (string)(j[&quot;choices&quot;]?[0]?[&quot;message&quot;]?[&quot;content&quot;]);
+              return string.IsNullOrWhiteSpace(c) ? &quot;empty&quot; : &quot;ok&quot;;
+            } catch { return &quot;parse&quot;; }
+          }" />
+          <set-variable name="autoClassifierLabel" value="@{
+            try {
+              var resp = (IResponse)context.Variables[&quot;autoClassifierResp&quot;];
+              if (resp == null || resp.StatusCode != 200) { return &quot;error&quot;; }
+              var j = resp.Body.As&lt;JObject&gt;(true);
+              var c = (string)(j[&quot;choices&quot;]?[0]?[&quot;message&quot;]?[&quot;content&quot;]);
+              return (c ?? &quot;&quot;).Trim().ToLowerInvariant();
+            } catch { return &quot;error&quot;; }
+          }" />
+          <set-variable name="autoDecision" value="@(((string)context.Variables[&quot;autoClassifierLabel&quot;]).StartsWith(&quot;simple&quot;) ? &quot;mini&quot; : &quot;full&quot;)" />
+          <set-variable name="autoRouteReason" value="@{
+            var label = (string)context.Variables[&quot;autoClassifierLabel&quot;];
+            if (label.StartsWith(&quot;simple&quot;)) { return &quot;classifier-simple&quot;; }
+            if (label.StartsWith(&quot;complex&quot;)) { return &quot;classifier-complex&quot;; }
+            return &quot;classifier-fallback-&quot; + (string)context.Variables[&quot;autoClassifierDiag&quot;];
+          }" />
+          <!-- The direct classifier call bypasses the gateway's normal token meter. -->
+          <choose>
+            <when condition="@((string)context.Variables[&quot;autoClassifierDiag&quot;] == &quot;ok&quot;)">
+              <emit-metric name="copilot_byok_classifier_tokens" value="@{
+                try {
+                  var resp = (IResponse)context.Variables[&quot;autoClassifierResp&quot;];
+                  var t = resp.Body.As&lt;JObject&gt;(true)[&quot;usage&quot;]?[&quot;total_tokens&quot;];
+                  return t == null ? 0d : (double)t;
+                } catch { return 0d; }
+              }" namespace="copilot.byok">
+                <dimension name="developer_oid" value="@((string)context.Variables[&quot;developerOid&quot;])" />
+                <dimension name="developer_upn" value="@((string)context.Variables[&quot;developerUpn&quot;])" />
+                <dimension name="deployment_name" value="@(&quot;{{auto-route-classifier-deployment}}&quot;)" />
+                <dimension name="backend" value="@((string)context.Variables[&quot;byokAutoRouteBackend&quot;])" />
+              </emit-metric>
+            </when>
+          </choose>
+        </when>
+        <when condition="@((string)context.Variables[&quot;autoDecision&quot;] == &quot;ambiguous&quot;)">
+          <set-variable name="autoDecision" value="full" />
+        </when>
+      </choose>
+      <set-variable name="deploymentName" value="@((string)context.Variables[&quot;autoDecision&quot;] == &quot;mini&quot; ? &quot;{{auto-route-mini-deployment}}&quot; : &quot;{{auto-route-full-deployment}}&quot;)" />
+    </when>
+  </choose>
+</fragment>

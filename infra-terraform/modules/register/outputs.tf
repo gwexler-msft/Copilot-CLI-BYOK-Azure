@@ -1,0 +1,11 @@
+output "app_url" { value = local.deploy_app ? "https://${azapi_resource.container_app[0].output.properties.configuration.ingress.fqdn}" : "" }
+output "app_name" { value = try(azapi_resource.container_app[0].name, "") }
+output "environment_domain" { value = try(azapi_resource.container_environment[0].output.properties.defaultDomain, "") }
+output "key_vault_uri" { value = try(azurerm_key_vault.register[0].vault_uri, "") }
+output "key_vault_id" { value = try(azurerm_key_vault.register[0].id, "") }
+output "uami_id" { value = try(azurerm_user_assigned_identity.register[0].id, "") }
+output "uami_principal_id" { value = try(azurerm_user_assigned_identity.register[0].principal_id, "") }
+output "acr_id" { value = azurerm_container_registry.main.id }
+output "acr_name" { value = azurerm_container_registry.main.name }
+output "acr_login_server" { value = azurerm_container_registry.main.login_server }
+output "acr_agent_pool_id" { value = try(azapi_resource.acr_agent_pool[0].id, "") }

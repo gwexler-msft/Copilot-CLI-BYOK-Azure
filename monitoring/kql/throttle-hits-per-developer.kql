@@ -1,0 +1,79 @@
+// Throttle hits (HTTP 429, or quota HTTP 403) over the last 24h, by caller and limit.
+// Run the statements separately for native-key, shared-JWT and opt-in tier-level views.
+//
+// WHY GATEWAY LOGS for native keys: the inbound `copilot_byok_request` metric is
+// emitted BEFORE the three throttle policies run, so a rejected call still counts as a
+// request and that metric does not identify a throttle. The gateway log records
+// the final ResponseCode AND the policy that produced it (LastErrorSource), so it is the
+// native-key attribution source. Shared JWT policies emit a separate on-error metric below.
+//
+// LastErrorSource distinguishes the throttles:
+//   rate-limit-by-key         -> burst (calls/min) exceeded
+//   azure-openai-token-limit  -> TPM (tokens/min) cost guard exceeded  <- the AI-cost limit
+//   quota-by-key              -> monthly call ceiling exceeded (HTTP 403)
+//
+// DEVELOPER IDENTITY: in subscriptionKey mode (default) the per-developer key is the APIM
+// subscription, surfaced here as ApimSubscriptionId. In jwt mode there are no subscriptions
+// (identity is the Entra oid, which is not in gateway logs) — see the note at the bottom.
+ApiManagementGatewayLogs
+| where TimeGenerated > ago(24h)
+| where ApiId in ("copilot-byok-aoai", "copilot-byok-foundry")
+| where ResponseCode == 429 or (ResponseCode == 403 and LastErrorSource has "quota-by-key")
+| extend
+    developerSub = tostring(ApimSubscriptionId),
+    throttle = case(
+        LastErrorSource has "rate-limit-by-key", "burst (calls/min)",
+        LastErrorSource has "azure-openai-token-limit", "AI-cost guard (tokens/min)",
+        LastErrorSource has "quota-by-key", "monthly call quota",
+        strcat("other: ", LastErrorSource))
+| summarize hits = count() by bin(TimeGenerated, 1h), developerSub, throttle
+| order by TimeGenerated asc, hits desc;
+
+// ---------------------------------------------------------------------------------------
+// jwt mode: gateway logs have no Entra oid, so the query above cannot attribute throttles per
+// developer. Instead the jwt API policies emit a dedicated `copilot_byok_throttled` metric
+// from their <on-error> path (keyed on the developer's oid, set before the throttles run).
+// This workspace-based query preserves the legacy metric view:
+//
+// AppMetrics
+// | where TimeGenerated > ago(24h)
+// | where Name == "copilot_byok_throttled"
+// | extend
+//     developer = tostring(Properties["developer_upn"]),
+//     oid       = tostring(Properties["developer_oid"]),
+//     model     = tostring(Properties["deployment_name"]),
+//     throttle  = tostring(Properties["throttle"])   // burst | tokens | quota | other
+// | summarize hits = sum(Sum) by bin(TimeGenerated, 1h), developer, throttle
+// | order by TimeGenerated asc, hits desc
+//
+// (subscriptionKey mode does NOT emit copilot_byok_throttled — its throttles live at product
+// scope and rejections are attributable via ApimSubscriptionId in the gateway-log query above.)
+
+AppMetrics
+| where TimeGenerated > ago(24h)
+| where Name == "copilot_byok_caller_throttled"
+| extend
+    authMethod = tostring(Properties["auth_method"]),
+    issuer = tostring(Properties["issuer"]),
+    principal = tostring(Properties["principal"]),
+    operation = tostring(Properties["operation"]),
+    throttle = tostring(Properties["throttle"])
+| summarize hits = sum(Sum) by bin(TimeGenerated, 1h), authMethod, issuer, principal, operation, throttle
+| order by TimeGenerated asc, hits desc;
+
+AppMetrics
+| where TimeGenerated > ago(24h)
+| where Name in ("copilot_byok_tier_admitted", "copilot_byok_tier_throttled")
+| extend
+    authMethod = tostring(Properties["auth_method"]),
+    tier = tostring(Properties["tier"]),
+    operation = tostring(Properties["operation"]),
+    throttle = tostring(Properties["throttle"])
+| summarize
+    admitted = sumif(Sum, Name == "copilot_byok_tier_admitted"),
+    burstHits = sumif(Sum, Name == "copilot_byok_tier_throttled" and throttle == "burst"),
+    tokenHits = sumif(Sum, Name == "copilot_byok_tier_throttled" and throttle == "tokens"),
+    quotaHits = sumif(Sum, Name == "copilot_byok_tier_throttled" and throttle == "quota")
+    by bin(TimeGenerated, 1h), authMethod, tier, operation
+| order by TimeGenerated asc, tier asc;
+

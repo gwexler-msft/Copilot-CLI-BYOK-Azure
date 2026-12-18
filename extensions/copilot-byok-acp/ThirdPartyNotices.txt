@@ -1,0 +1,19 @@
+Third-party notices
+===================
+
+Runtime dependencies
+====================
+
+@agentclientprotocol/sdk
+License: Apache-2.0
+Copyright Zed Industries and contributors
+Source: https://github.com/agentclientprotocol/typescript-sdk
+
+zod
+License: MIT
+Copyright Colin McDonnell and contributors
+Source: https://github.com/colinhacks/zod
+
+Development dependencies are recorded in package-lock.json and are not bundled in the installed
+extension runtime. Full runtime dependency license texts are included under extension/licenses
+in the installed VSIX.

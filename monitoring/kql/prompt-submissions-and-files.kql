@@ -1,0 +1,19 @@
+// Set both resource filters before running in the linked Log Analytics workspace.
+// Use the full observed AppRoleName, which can include the managed gateway region.
+// These are inference requests, not unique user prompts/files or completed streams.
+let FromUtc = ago(24h);
+let UntilUtc = now();
+let InsightsResourceId = "/subscriptions/<subscription>/resourceGroups/<group>/providers/microsoft.insights/components/<insights>";
+let GatewayRole = "<exact-AppRoleName>";
+AppMetrics
+| where TimeGenerated >= FromUtc and TimeGenerated < UntilUtc
+| where _ResourceId =~ InsightsResourceId and AppRoleName == GatewayRole
+| where Name in ("copilot_byok_inference_dispatched", "copilot_byok_inference_accepted")
+| extend Tier = tostring(Properties["tier"]),
+    GatewayAttachment = tostring(Properties["gateway_attachment"]),
+    ClientFileContext = tostring(Properties["client_file_context"])
+| summarize Dispatched = sumif(Sum, Name == "copilot_byok_inference_dispatched"),
+    Accepted = sumif(Sum, Name == "copilot_byok_inference_accepted"),
+    MetricRows = count(), FirstSeenUtc = min(TimeGenerated), LastSeenUtc = max(TimeGenerated)
+    by bin(TimeGenerated, 1h), Tier, GatewayAttachment, ClientFileContext
+| order by TimeGenerated desc, Tier asc

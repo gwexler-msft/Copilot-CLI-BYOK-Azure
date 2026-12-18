@@ -1,0 +1,30 @@
+<fragment>
+  <choose id="byok-group-monthly-warning-response">
+    <when condition="@(context.Response != null &amp;&amp; context.Response.StatusCode &gt;= 200 &amp;&amp; context.Response.StatusCode &lt; 300 &amp;&amp; context.Variables.ContainsKey(&quot;byokGroupMonthlyTokenQuota&quot;) &amp;&amp; !(context.Variables.ContainsKey(&quot;byokGroupMonthlyWarningHandled&quot;) &amp;&amp; context.Variables[&quot;byokGroupMonthlyWarningHandled&quot;] is bool &amp;&amp; (bool)context.Variables[&quot;byokGroupMonthlyWarningHandled&quot;]))">
+      __BYOK_GROUP_MONTHLY_STATE__
+      <choose>
+        <when condition="@(!string.IsNullOrEmpty((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;]))">
+          __BYOK_GROUP_MONTHLY_HEADERS__
+          <set-header name="x-byok-group-monthly-usage-percent-estimate" exists-action="override"><value>@(Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"])["usage_percent_estimate"].ToString(Newtonsoft.Json.Formatting.None))</value></set-header>
+          <choose>
+            <when condition="@((int)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;])[&quot;warning_threshold_percent&quot;] &gt; 0)">
+              <set-header name="x-byok-group-monthly-warning" exists-action="override"><value>@(Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"])["warning_threshold_percent"].ToString(Newtonsoft.Json.Formatting.None))</value></set-header>
+              <emit-metric name="__BYOK_GROUP_MONTHLY_WARNING_METRIC__" value="1" namespace="copilot.byok">
+                <dimension name="group" value="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;])[&quot;group&quot;])" />
+                <dimension name="pool_surface" value="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;])[&quot;pool_surface&quot;])" />
+                <dimension name="quota_period" value="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;])[&quot;quota_period&quot;])" />
+                <dimension name="threshold_percent" value="@(Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;])[&quot;warning_threshold_percent&quot;].ToString(Newtonsoft.Json.Formatting.None))" />
+                <dimension name="token_limit" value="@(Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyResponse&quot;])[&quot;token_limit&quot;].ToString(Newtonsoft.Json.Formatting.None))" />
+              </emit-metric>
+            </when>
+            <otherwise><set-header name="x-byok-group-monthly-warning" exists-action="delete" /></otherwise>
+          </choose>
+        </when>
+        <otherwise>
+          <trace source="byok-group-monthly-quota" severity="error"><message>Monthly group warning metadata is unavailable or invalid. The original response was preserved.</message></trace>
+        </otherwise>
+      </choose>
+      <set-variable name="byokGroupMonthlyWarningHandled" value="@(true)" />
+    </when>
+  </choose>
+</fragment>

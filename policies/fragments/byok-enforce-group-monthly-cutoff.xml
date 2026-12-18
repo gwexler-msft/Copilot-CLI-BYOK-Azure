@@ -1,0 +1,148 @@
+<fragment>
+  <choose>
+    <when condition="@(context.Variables.ContainsKey(&quot;callerAuthMethod&quot;) &amp;&amp; (string)context.Variables[&quot;callerAuthMethod&quot;] == &quot;subscriptionKey&quot;)">
+      <set-variable name="byokGroupMonthlyCutoffState" value="{{byok-group-monthly-cutoff-native-state}}" />
+    </when>
+    <otherwise>
+      <set-variable name="byokGroupMonthlyCutoffState" value="{{byok-group-monthly-cutoff-jwt-state}}" />
+    </otherwise>
+  </choose>
+  <set-variable name="byokGroupMonthlyCutoffDecision" value="@{
+    var allow = new Newtonsoft.Json.Linq.JObject { { &quot;action&quot;, &quot;allow&quot; }, { &quot;reason&quot;, &quot;not_blocked&quot; } };
+    var invalid = new Newtonsoft.Json.Linq.JObject { { &quot;action&quot;, &quot;allow&quot; }, { &quot;reason&quot;, &quot;invalid_state&quot; } };
+    if (!context.Variables.ContainsKey(&quot;callerAuthMethod&quot;) || !(context.Variables[&quot;callerAuthMethod&quot;] is string)) { return allow.ToString(Newtonsoft.Json.Formatting.None); }
+    var method = (string)context.Variables[&quot;callerAuthMethod&quot;];
+    string group;
+    string surface;
+    if (method == &quot;subscriptionKey&quot; &amp;&amp; context.Product != null) {
+      group = context.Product.Id;
+      surface = &quot;native&quot;;
+    } else if ((method == &quot;entraJwt&quot; || method == &quot;oktaJwt&quot;)
+        &amp;&amp; context.Variables.ContainsKey(&quot;byokCallerTier&quot;)
+        &amp;&amp; context.Variables[&quot;byokCallerTier&quot;] is string) {
+      group = (string)context.Variables[&quot;byokCallerTier&quot;];
+      surface = &quot;jwt&quot;;
+    } else { return allow.ToString(Newtonsoft.Json.Formatting.None); }
+    if (!System.Text.RegularExpressions.Regex.IsMatch(group, @&quot;\A[a-z][a-z0-9-]{0,79}\z&quot;)) { return allow.ToString(Newtonsoft.Json.Formatting.None); }
+    try {
+      if (!context.Variables.ContainsKey(&quot;byokGroupMonthlyCutoffState&quot;) || !(context.Variables[&quot;byokGroupMonthlyCutoffState&quot;] is string)) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+      var stateText = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String((string)context.Variables[&quot;byokGroupMonthlyCutoffState&quot;]));
+      var state = Newtonsoft.Json.Linq.JObject.Parse(stateText);
+      if ((state.Properties().Count() != 4 &amp;&amp; state.Properties().Count() != 5) || (int?)state[&quot;version&quot;] != 1
+          || (string)state[&quot;pool_surface&quot;] != surface) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+      if ((string)state[&quot;period&quot;] == null
+          || (string)state[&quot;period&quot;] != DateTime.UtcNow.ToString(&quot;yyyy-MM&quot;) ) {
+        allow[&quot;reason&quot;] = (string)state[&quot;period&quot;] == &quot;disabled&quot; ? &quot;disabled&quot; : &quot;period_mismatch&quot;;
+        return allow.ToString(Newtonsoft.Json.Formatting.None);
+      }
+      var blocked = state[&quot;blocked&quot;] as Newtonsoft.Json.Linq.JArray;
+      var warnings = state[&quot;warnings&quot;] as Newtonsoft.Json.Linq.JArray ?? new Newtonsoft.Json.Linq.JArray();
+      if (blocked == null || blocked.Count > 40 || warnings == null || warnings.Count > 40) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+      var warningSeen = new System.Collections.Generic.HashSet&lt;string&gt;(StringComparer.Ordinal);
+      var combinedUsed = 0L;
+      var combinedLimit = 0L;
+      var warningThreshold = 0;
+      foreach (var token in warnings) {
+        var warningEntry = token as Newtonsoft.Json.Linq.JObject;
+        if (warningEntry == null || warningEntry.Properties().Count() != 4
+            || warningEntry[&quot;group&quot;] == null || warningEntry[&quot;group&quot;].Type != Newtonsoft.Json.Linq.JTokenType.String
+            || warningEntry[&quot;used_tokens&quot;] == null || warningEntry[&quot;used_tokens&quot;].Type != Newtonsoft.Json.Linq.JTokenType.Integer
+            || warningEntry[&quot;token_limit&quot;] == null || warningEntry[&quot;token_limit&quot;].Type != Newtonsoft.Json.Linq.JTokenType.Integer
+            || warningEntry[&quot;warning_threshold_percent&quot;] == null || warningEntry[&quot;warning_threshold_percent&quot;].Type != Newtonsoft.Json.Linq.JTokenType.Integer) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+        var warningGroup = (string)warningEntry[&quot;group&quot;];
+        var warningUsed = (long)warningEntry[&quot;used_tokens&quot;];
+        var warningLimit = (long)warningEntry[&quot;token_limit&quot;];
+        var threshold = (int)warningEntry[&quot;warning_threshold_percent&quot;];
+        if (!System.Text.RegularExpressions.Regex.IsMatch(warningGroup, @&quot;\A[a-z][a-z0-9-]{0,79}\z&quot;)
+            || !warningSeen.Add(warningGroup) || warningLimit &lt;= 0 || warningUsed &lt; 0
+            || (threshold != 75 &amp;&amp; threshold != 85 &amp;&amp; threshold != 95)) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+        if (warningGroup == group) {
+          combinedUsed = warningUsed;
+          combinedLimit = warningLimit;
+          warningThreshold = threshold;
+        }
+      }
+      var seen = new System.Collections.Generic.HashSet&lt;string&gt;(StringComparer.Ordinal);
+      var matched = false;
+      foreach (var token in blocked) {
+        if (token.Type != Newtonsoft.Json.Linq.JTokenType.String) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+        var entryGroup = (string)token;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(entryGroup, @&quot;\A[a-z][a-z0-9-]{0,79}\z&quot;)
+            || !seen.Add(entryGroup)) { return invalid.ToString(Newtonsoft.Json.Formatting.None); }
+        if (entryGroup == group) { matched = true; }
+      }
+      if (matched) {
+        return new Newtonsoft.Json.Linq.JObject {
+          { &quot;action&quot;, &quot;block&quot; }, { &quot;group&quot;, group }, { &quot;pool_surface&quot;, surface },
+          { &quot;quota_period&quot;, (string)state[&quot;period&quot;] },
+          { &quot;combined_used_tokens&quot;, combinedUsed }, { &quot;combined_token_limit&quot;, combinedLimit },
+          { &quot;combined_warning_threshold_percent&quot;, warningThreshold }
+        }.ToString(Newtonsoft.Json.Formatting.None);
+      }
+      if (warningThreshold > 0) {
+        allow[&quot;reason&quot;] = &quot;combined_warning&quot;;
+        allow[&quot;group&quot;] = group;
+        allow[&quot;pool_surface&quot;] = surface;
+        allow[&quot;quota_period&quot;] = (string)state[&quot;period&quot;];
+        allow[&quot;combined_used_tokens&quot;] = combinedUsed;
+        allow[&quot;combined_token_limit&quot;] = combinedLimit;
+        allow[&quot;combined_warning_threshold_percent&quot;] = warningThreshold;
+      }
+      return allow.ToString(Newtonsoft.Json.Formatting.None);
+    } catch {
+      return invalid.ToString(Newtonsoft.Json.Formatting.None);
+    }
+  }" />
+  <choose>
+    <when condition="@{
+      var decision = Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;]);
+      return decision[&quot;combined_warning_threshold_percent&quot;] != null &amp;&amp; (int)decision[&quot;combined_warning_threshold_percent&quot;] &gt; 0;
+    }">
+      <emit-metric name="copilot_byok_group_monthly_warning" value="1" namespace="copilot.byok">
+        <dimension name="group" value="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;group&quot;])" />
+        <dimension name="quota_period" value="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;quota_period&quot;])" />
+        <dimension name="threshold_percent" value="@(Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;combined_warning_threshold_percent&quot;].ToString(Newtonsoft.Json.Formatting.None))" />
+        <dimension name="token_limit" value="@(Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;combined_token_limit&quot;].ToString(Newtonsoft.Json.Formatting.None))" />
+      </emit-metric>
+    </when>
+  </choose>
+  <choose>
+    <when condition="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;action&quot;] == &quot;block&quot;)">
+      <return-response>
+        <set-status code="429" reason="Monthly reconciled group token allowance exceeded" />
+        <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+        <set-header name="Cache-Control" exists-action="override"><value>no-store</value></set-header>
+        <set-header name="x-ms-error-code" exists-action="override"><value>GroupMonthlyTokenQuotaExceeded</value></set-header>
+        <set-header name="Retry-After" exists-action="override"><value>@{
+          var now = DateTime.UtcNow;
+          var reset = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1);
+          return Math.Max(0L, (long)Math.Ceiling((reset - now).TotalSeconds)).ToString();
+        }</value></set-header>
+        <set-header name="x-byok-group-monthly-reconciled-cutoff" exists-action="override"><value>true</value></set-header>
+        <set-header name="x-byok-group-monthly-group" exists-action="override"><value>@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;group&quot;])</value></set-header>
+        <set-header name="x-byok-group-monthly-pool-surface" exists-action="override"><value>@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;pool_surface&quot;])</value></set-header>
+        <set-header name="x-byok-group-monthly-period" exists-action="override"><value>@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;quota_period&quot;])</value></set-header>
+        <set-body>@{
+          var decision = Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyCutoffDecision"]);
+          var group = (string)decision["group"];
+          var period = (string)decision["quota_period"];
+          var error = new Newtonsoft.Json.Linq.JObject {
+            { "code", "GroupMonthlyTokenQuotaExceeded" }, { "type", "insufficient_quota" },
+            { "message", "The reconciled monthly token usage for group '" + group + "' has reached or exceeded its configured allowance for " + period + "." },
+            { "param", Newtonsoft.Json.Linq.JValue.CreateNull() }, { "group", group },
+            { "pool_surface", (string)decision["pool_surface"] }, { "quota_period", period },
+            { "enforcement_source", "reconciled_telemetry" }
+          };
+          return new Newtonsoft.Json.Linq.JObject { { "error", error } }.ToString(Newtonsoft.Json.Formatting.None);
+        }</set-body>
+      </return-response>
+    </when>
+    <otherwise>
+      <choose>
+        <when condition="@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables[&quot;byokGroupMonthlyCutoffDecision&quot;])[&quot;reason&quot;] == &quot;invalid_state&quot;)">
+          <trace source="byok-group-monthly-cutoff" severity="error"><message>Reconciled monthly cutoff state is invalid; the APIM platform limiter remains active and the request was preserved.</message></trace>
+        </when>
+      </choose>
+    </otherwise>
+  </choose>
+</fragment>

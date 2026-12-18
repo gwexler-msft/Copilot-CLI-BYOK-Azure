@@ -1,0 +1,354 @@
+# Static validation gate. NO Azure auth, NO Azure cost.
+# Catches the kinds of regressions we can detect without a deployed env:
+#   - Bicep build failures (the #16 class — missing `metrics: true` won't be
+#     caught here but a typo / unused param / wrong type will be)
+#   - Canonical BYOK request-metric contract and rendered key/JWT metric parity
+#   - YAML / PowerShell / bash syntax errors in workflow + scripts
+#   - JSON validity in CI parameter files
+#   - Register app compiles with -warnaserror and its unit tests pass
+#
+# Runs on PUSH TO MAIN as well as pull_request (#135). The repo owner has the
+# admin bypass on the "require a pull request" ruleset and pushes straight to
+# main, so a PR-only trigger meant every gate above was silently skipped for
+# most changes — validate had not run at all between 2026-07-23 and 2026-08-07.
+# deploy-dev does not cover it: it provisions and smokes, but runs no dotnet
+# tests and no policy-parity check.
+#
+# Deeper "does it actually deploy?" checks (azd what-if) run on `workflow_dispatch`
+# in deploy.yml because they need OIDC into a real subscription. On push to
+# main, successful static validation triggers deploy-dev, which triggers pilot
+# what-if only after both development smoke suites pass at the same SHA.
+name: validate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/**'
+      - 'policies/**'
+      - 'scripts/**'
+      - 'monitoring/**'
+      - '.github/workflows/**'
+      - 'azure.yaml'
+      - 'app/register/**'
+      - 'samples/byok-proxy/**'
+      - 'extensions/copilot-byok-acp/**'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/**'
+      - 'policies/**'
+      - 'scripts/**'
+      - 'monitoring/**'
+      - '.github/workflows/**'
+      - 'azure.yaml'
+      - 'app/register/**'
+      - 'samples/byok-proxy/**'
+      - 'extensions/copilot-byok-acp/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  # Cancel stale validate runs when a PR is force-pushed.
+  group: validate-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bicep:
+    name: Bicep build + lint
+    # Self-hosted (#52). The isolated Commercial ci-control pool keeps static
+    # validation independent from pilot provision/deploy queues. The image is
+    # Ubuntu image (curl, sudo, git, python3, pwsh all present).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure Bicep CLI
+        shell: bash
+        run: |
+          # Prefer the standalone bicep baked into the ACR runner image (#94) so the
+          # egress-locked runner never reaches the bicep CDN; install on demand only
+          # on a non-baked runner.
+          if ! command -v bicep >/dev/null 2>&1; then
+            curl -Lo bicep https://github.com/Azure/bicep/releases/latest/download/bicep-linux-x64
+            chmod +x ./bicep
+            sudo mv ./bicep /usr/local/bin/bicep
+          fi
+          bicep --version
+      - name: Build main.bicep
+        run: bicep build infra/main.bicep --outfile /tmp/main.json
+      - name: Build existing-infrastructure POC Bicep
+        run: bicep build infra/poc-existing.bicep --outfile /tmp/poc-existing.json
+      - name: Ensure PowerShell 7.6 LTS
+        shell: bash
+        run: |
+          if ! pwsh -NoProfile -Command 'if ($PSVersionTable.PSVersion -ge [version]"7.6.0") { exit 0 } else { exit 1 }'; then
+            archive=/tmp/powershell-7.6.0-linux-x64.tar.gz
+            curl -fsSL -o "$archive" https://github.com/PowerShell/PowerShell/releases/download/v7.6.0/powershell-7.6.0-linux-x64.tar.gz
+            mkdir -p /tmp/powershell-7.6
+            tar -xzf "$archive" -C /tmp/powershell-7.6
+            chmod +x /tmp/powershell-7.6/pwsh
+            echo /tmp/powershell-7.6 >> "$GITHUB_PATH"
+            /tmp/powershell-7.6/pwsh --version
+          else
+            pwsh --version
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Render register assignment lifecycle selections
+        run: bicep build-params scripts/tests/register-role-render.bicepparam --outfile /tmp/register-role-render.json
+      - name: Verify synthetic profiles and independent native/JWT scopes
+        shell: pwsh
+        run: ./scripts/tests/example-parameter-profiles.Tests.ps1
+      - name: Verify additive Entra group tier deployment (no Azure calls)
+        shell: pwsh
+        run: ./scripts/tests/entra-group-tiers.Tests.ps1
+      - name: Verify shared monthly group token policies (no Azure calls)
+        shell: pwsh
+        run: ./scripts/tests/monthly-group-quota.Tests.ps1
+      - name: Verify group headcount reconciliation (no Azure calls)
+        shell: pwsh
+        run: ./scripts/tests/group-headcount.Tests.ps1
+      - name: Verify group quota responses and early warnings (no Azure calls)
+        shell: pwsh
+        run: ./scripts/tests/group-quota-responses.Tests.ps1
+      - name: Verify native/JWT tier consistency checker (no Azure calls)
+        shell: pwsh
+        run: ./scripts/tests/apim-tier-consistency.Tests.ps1
+      - name: Verify monthly group usage and reference reporting (no Azure calls)
+        shell: pwsh
+        run: ./scripts/tests/monthly-group-usage.Tests.ps1
+      - name: Verify daily group notification contracts (no Azure or email calls)
+        shell: pwsh
+        run: |
+          ./scripts/tests/group-notifications.Tests.ps1
+          ./scripts/tests/group-notification-infrastructure.Tests.ps1
+          ./scripts/tests/group-notification-job.Tests.ps1
+          ./scripts/tests/group-notification-health.Tests.ps1
+      - name: Verify ACR pool guarded lifecycle (no Azure calls)
+        shell: pwsh
+        run: |
+          ./scripts/tests/acr-agent-pool-provisioning.Tests.ps1
+          ./scripts/tests/acr-agent-pool-lifecycle.Tests.ps1
+      - name: Verify prompt telemetry controls (no Azure calls)
+        shell: pwsh
+        run: ./scripts/tests/prompt-telemetry.Tests.ps1
+      - name: Verify caller accounting and monthly cutoff controls (no Azure calls)
+        shell: pwsh
+        run: |
+          ./scripts/tests/caller-accounting-infrastructure.Tests.ps1
+          ./scripts/tests/caller-accounting-reconciler.Tests.ps1
+          ./scripts/tests/caller-allocated-actual-alerts.Tests.ps1
+          ./scripts/tests/caller-monthly-cutoff.Tests.ps1
+          ./scripts/tests/caller-cutoff-bootstrap.Tests.ps1
+      - name: Verify cost and executive reporting controls (no Azure calls)
+        shell: pwsh
+        run: |
+          ./scripts/tests/cost-anomaly-detector.Tests.ps1
+          ./scripts/tests/executive-report.Tests.ps1
+      - name: Verify product-administrator subscription cleanup (no Azure calls)
+        shell: pwsh
+        run: ./scripts/tests/apim-product-subscription-cleanup.Tests.ps1
+      - name: Build focused APIM caller rollout
+        run: bicep build infra/modules/apim-foundry-caller-rollout.bicep --outfile /tmp/apim-caller-rollout.json
+      - name: Build all modules (catches isolated module errors)
+        run: |
+          set -e
+          for f in infra/modules/*.bicep; do
+            echo "::group::$f"
+            bicep build "$f" --outfile "/tmp/$(basename "$f" .bicep).json"
+            echo "::endgroup::"
+          done
+      - name: Build standalone caller and cost templates
+        run: |
+          bicep build infra/caller-accounting-infrastructure.bicep --outfile /tmp/caller-accounting-infrastructure.json
+          bicep build infra/cost-anomaly-detector.bicep --outfile /tmp/cost-anomaly-detector.json
+          bicep build infra/cost-management-alerts.bicep --outfile /tmp/cost-management-alerts.json
+      - name: Render actual shared consumers for isolated validation
+        run: bicep build-params scripts/tests/caller-policy-render.bicepparam --outfile /tmp/caller-policy-render.json
+
+      - name: Build generic proxy shared-caller entry points
+        run: |
+          bicep build samples/byok-proxy/main.bicep --outfile /tmp/byok-proxy-vm.json
+          bicep build samples/byok-proxy/containerapp.bicep --outfile /tmp/byok-proxy-aca.json
+          bicep build-params samples/byok-proxy/caller-policies.bicepparam --outfile samples/byok-proxy/caller-policies.json
+
+      - name: Verify generic proxy wiring and unchanged main ACI forwarding
+        shell: pwsh
+        run: >-
+          ./samples/byok-proxy/tests/deployment-guards.Tests.ps1
+          -CompiledContainerAppTemplatePath /tmp/byok-proxy-aca.json
+          -CompiledVmTemplatePath /tmp/byok-proxy-vm.json
+          -CompiledMainProxyTemplatePath /tmp/apim-subkey-proxy-aci.json
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+          terraform_wrapper: false
+
+      - name: Validate generic proxy Terraform with mocked Azure providers
+        working-directory: samples/byok-proxy/terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+          terraform test
+      - name: Validate full Terraform translation
+        working-directory: infra-terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+
+      - name: Lint (warnings as errors via bicepconfig if present)
+        run: bicep lint infra/main.bicep
+
+  register-build:
+    name: Register app build (#64 compile gate)
+    # Cheap PR-time compile check for the Blazor register app. Without this, a
+    # broken .cs only surfaces during the ACR remote build at `azd deploy` time.
+    # Mirrors the Dockerfile's restore+publish (src/register.csproj, .NET 10).
+    #
+    # Why dotnet directly and NOT a `container:` build: the self-hosted ACA Job runners
+    # have NO Docker daemon (the same reason app/register ships via ACR `remoteBuild`
+    # / `az acr build`), so a container job can't run here. `az acr build` is also out
+    # — this validate gate is deliberately Azure-auth-free (no OIDC, no cost), and ACR
+    # build needs a login + a registry. So compiling with the runner's .NET SDK is the
+    # right tool for a Docker-less, auth-free PR compile.
+    #
+    # Egress note: #94 bakes the .NET SDK into the ACR runner image, so the step uses the
+    # baked `dotnet` directly (no CDN) and only falls back to a dot.net install on a
+    # non-baked runner. This is what lets restrictRunnerEgress=true work — the egress
+    # allowlist denies the .NET CDN, which the old setup-dotnet step depended on.
+    #
+    # -warnaserror is kept: app/register/src builds 0-warning today (verified
+    # 2026-06-23), so the strict gate enforces warning-clean without breaking day one.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure .NET 10 SDK
+        shell: bash
+        run: |
+          # The .NET SDK is baked into the ACR runner image (#94); the egress allowlist
+          # denies the .NET CDN, so use the baked SDK when present and only fall back to
+          # dot.net install on a non-baked runner.
+          if ! command -v dotnet >/dev/null 2>&1; then
+            curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+            chmod +x /tmp/dotnet-install.sh
+            /tmp/dotnet-install.sh --channel 10.0 --install-dir "$HOME/.dotnet"
+            echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+          else
+            echo "dotnet already present: $(dotnet --version)"
+          fi
+      - name: Restore
+        run: dotnet restore app/register/src/register.csproj
+      - name: Build (Release, warnings as errors)
+        run: dotnet build app/register/src/register.csproj -c Release --no-restore -warnaserror
+      # Guards the per-developer artifacts the register app hands out. A silent rendering failure
+      # (e.g. placeholders left unsubstituted) produces well-formed but useless config and is only
+      # noticed by the developer it breaks.
+      - name: Test
+        run: dotnet test app/register/tests/register.Tests/register.Tests.csproj -c Release
+
+  scripts:
+    name: Fast syntax, metadata and script regressions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate JSON and workflow YAML
+        shell: bash
+        run: |
+          set -e
+          for f in infra/main.parameters*.json; do
+            echo "  $f"
+            python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f"
+          done
+          cat > /tmp/yamllint.yml <<'EOF'
+          extends: relaxed
+          rules:
+            line-length: disable
+            document-start: disable
+            truthy: disable
+          EOF
+          yamllint -c /tmp/yamllint.yml .github/workflows/
+      - name: bash -n on every scripts/*.sh
+        run: |
+          set -e
+          for f in scripts/*.sh; do
+            echo "  $f"
+            bash -n "$f"
+          done
+      - name: PowerShell parse on every scripts/*.ps1
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem scripts/*.ps1 | ForEach-Object {
+            $errs = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs) | Out-Null
+            if ($errs.Count -gt 0) {
+              Write-Host "::error file=$($_.FullName)::$($errs.Count) parse error(s)"
+              $errs | ForEach-Object { Write-Host "  $($_.Message) at line $($_.Extent.StartLineNumber)" }
+              $bad++
+            } else {
+              Write-Host "  $($_.Name) OK"
+            }
+          }
+          if ($bad -gt 0) { exit 1 }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: VS Code ACP extension source and package verification
+        working-directory: extensions/copilot-byok-acp
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm install --prefix "$RUNNER_TEMP/acp-cli" --no-save --no-fund --no-audit @github/copilot@1.0.106-8
+          npm install --prefix "$RUNNER_TEMP/acp-sdk" --no-save --no-fund --no-audit @github/copilot-sdk@1.0.34
+          export ACP_TEST_CLI="$RUNNER_TEMP/acp-cli/node_modules/@github/copilot-linux-x64/copilot"
+          export ACP_TEST_SDK="$RUNNER_TEMP/acp-sdk/node_modules/@github/copilot-sdk"
+          test -x "$ACP_TEST_CLI"
+          npm run verify
+      - name: VS Code ACP Bash launcher parity (offline)
+        shell: bash
+        run: bash scripts/tests/vscode-acp.Tests.sh
+      - name: PowerShell prerequisite discovery regressions
+        shell: pwsh
+        run: ./scripts/tests/copilot-prerequisites.Tests.ps1
+      - name: Manual policy rollout safeguards (offline)
+        shell: pwsh
+        run: ./scripts/tests/manual-policy-rollout.Tests.ps1
+      - name: Restore Okta helper dependencies
+        working-directory: scripts/okta
+        run: npm ci --ignore-scripts --no-fund
+      - name: PowerShell credential helper and wrapper regressions
+        shell: pwsh
+        run: ./scripts/tests/copilot-credential.Tests.ps1
+      - name: Smoke transport diagnostics (offline PowerShell and Bash)
+        shell: pwsh
+        run: ./scripts/tests/smoke-transport.Tests.ps1
+      - name: CI runner budgets and ARM quiescence (offline PowerShell and Bash)
+        shell: pwsh
+        run: ./scripts/tests/ci-lifecycle.Tests.ps1
+      - name: Bash prerequisite discovery regressions
+        shell: bash
+        run: bash scripts/tests/copilot-prerequisites.Tests.sh
+      - name: Bash credential helper and wrapper regressions
+        shell: bash
+        run: bash scripts/tests/copilot-credential.Tests.sh
+      - name: Shared caller credential-source regressions
+        shell: bash
+        run: bash scripts/tests/caller-auth.Tests.sh -CheckProvisionGuards
+      - name: Generic proxy private topology and caller-auth deployment guards
+        shell: pwsh
+        run: ./samples/byok-proxy/tests/deployment-guards.Tests.ps1
+      - name: Proxy existing-API and private-registry guards
+        shell: bash
+        run: bash samples/byok-proxy/tests/deployment-guards.Tests.sh
+      - name: Okta public-client renewal and encrypted-cache regressions
+        working-directory: scripts/okta
+        run: |
+          npm ci --ignore-scripts --no-fund
+          npm test
+          npm audit --omit=dev --audit-level=moderate

@@ -1,0 +1,33 @@
+<fragment>
+  <choose>
+    <when condition="@(context.Response != null &amp;&amp; context.Response.StatusCode == 429
+        &amp;&amp; context.LastError != null
+        &amp;&amp; (context.LastError.Source.Contains(&quot;azure-openai-token-limit&quot;)
+          || context.LastError.Source.Contains(&quot;token-limit-process-request-handler&quot;)))">
+      <return-response>
+        <set-status code="429" reason="Per-minute caller token limit exceeded" />
+        <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+        <set-header name="Cache-Control" exists-action="override"><value>no-store</value></set-header>
+        <set-header name="x-ms-error-code" exists-action="override"><value>CallerTokenRateLimitExceeded</value></set-header>
+        <set-header name="x-byok-throttle-guidance" exists-action="override"><value>retry-after;compact-context;retry-changed;do-not-retry-unchanged</value></set-header>
+        <set-header name="Retry-After" exists-action="override"><value>@{
+          string[] values;
+          if (context.Response.Headers.TryGetValue("Retry-After", out values) &amp;&amp; values != null &amp;&amp; values.Length == 1) {
+            int seconds;
+            if (int.TryParse(values[0], out seconds) &amp;&amp; seconds &gt; 0) { return seconds.ToString(); }
+          }
+          return "60";
+        }</value></set-header>
+        <set-body>@{
+          string retryAfter = "60";
+          string[] values;
+          if (context.Response.Headers.TryGetValue("Retry-After", out values) &amp;&amp; values != null &amp;&amp; values.Length == 1) {
+            int seconds;
+            if (int.TryParse(values[0], out seconds) &amp;&amp; seconds &gt; 0) { retryAfter = seconds.ToString(); }
+          }
+          return "{\"error\":{\"code\":\"CallerTokenRateLimitExceeded\",\"message\":\"The caller exceeded the short per-minute token limit. Wait for the Retry-After interval, compact repeated conversation and tool/attachment context, and then retry the changed request. Do not retry the same oversized request unchanged. Monthly group allowance is not the cause of this response.\",\"retry_after_seconds\":" + retryAfter + ",\"guidance\":\"retry-after;compact-context;retry-changed;do-not-retry-unchanged\"}}";
+        }</set-body>
+      </return-response>
+    </when>
+  </choose>
+</fragment>

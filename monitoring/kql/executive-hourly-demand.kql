@@ -1,0 +1,22 @@
+// Render with prepare-apim-executive-report-queries.ps1. UTC interval, end exclusive.
+// Output is cumulative prompt-plus-completion token volume, not request count, cost or an average.
+let FromUtc = datetime(__BYOK_FROM_UTC__);
+let UntilUtc = datetime(__BYOK_UNTIL_UTC__);
+let InsightsResourceId = __BYOK_INSIGHTS_ID__;
+let GatewayRole = __BYOK_GATEWAY_ROLE__;
+let LocalTimeZone = __BYOK_LOCAL_TIME_ZONE__;
+AppMetrics
+| where TimeGenerated >= FromUtc and TimeGenerated < UntilUtc
+| where _ResourceId =~ InsightsResourceId and AppRoleName == GatewayRole
+| where Name in ("Prompt Tokens", "Completion Tokens")
+| extend Metric = Name, Model = tolower(tostring(Properties["deployment_name"])), LocalTime = datetime_utc_to_local(TimeGenerated, LocalTimeZone)
+| where isnotempty(Model)
+| summarize PromptTokens = sumif(Sum, Metric == "Prompt Tokens"),
+            CompletionTokens = sumif(Sum, Metric == "Completion Tokens"),
+            InvalidValues = countif(isnull(Sum) or not(isfinite(Sum)) or Sum < 0), MetricRows = count()
+            by LocalDate = format_datetime(startofday(LocalTime), "yyyy-MM-dd"),
+               LocalDayOfWeek = toint(dayofweek(LocalTime) / 1d), LocalHour = datetime_part("Hour", LocalTime)
+| project LocalDate, LocalDayOfWeek, LocalHour, PromptTokens = tolong(PromptTokens),
+          CompletionTokens = tolong(CompletionTokens), TotalTokens = tolong(PromptTokens + CompletionTokens),
+          InvalidValues, MetricRows
+| order by LocalDate asc, LocalHour asc

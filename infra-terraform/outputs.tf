@@ -1,0 +1,17 @@
+output "resource_group_name" { value = azurerm_resource_group.main.name }
+output "resource_group_id" { value = azurerm_resource_group.main.id }
+output "vnet_id" { value = module.foundation.vnet_id }
+output "log_analytics_id" { value = module.foundation.log_analytics_id }
+output "application_insights_id" { value = module.foundation.app_insights_id }
+output "apim_id" { value = module.apim.apim_id }
+output "apim_name" { value = module.apim.apim_name }
+output "apim_gateway_url" { value = module.apim.apim_gateway_url }
+output "apim_principal_id" { value = module.apim.apim_principal_id }
+output "aoai_account_id" { value = module.cognitive.aoai_account_id }
+output "foundry_account_id" { value = module.cognitive.foundry_account_id }
+output "register_app_url" { value = try(module.register[0].app_url, "") }
+output "register_key_vault_uri" { value = try(module.register[0].key_vault_uri, "") }
+output "register_acr_endpoint" { value = try(module.register[0].acr_login_server, "") }
+output "subkey_proxy_base_url" { value = try(module.access[0].subkey_proxy_base_url, "") }
+output "notification_job_id" { value = try(module.notifications[0].job_id, "") }
+output "test_subscription_ids" { value = module.apim.test_subscription_ids }

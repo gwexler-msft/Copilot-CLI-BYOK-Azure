@@ -1,0 +1,45 @@
+// Render with prepare-apim-executive-report-queries.ps1. UTC interval, end exclusive.
+let FromUtc = datetime(__BYOK_FROM_UTC__);
+let UntilUtc = datetime(__BYOK_UNTIL_UTC__);
+let InsightsResourceId = __BYOK_INSIGHTS_ID__;
+let GatewayRole = __BYOK_GATEWAY_ROLE__;
+let AllocationSnapshotAsOf = datetime(__BYOK_ALLOCATION_AS_OF__);
+let MaximumAllocationFreshnessDays = long(__BYOK_MAX_FRESHNESS_DAYS__);
+let Rates = datatable(Model:string, UncachedInputUsdPerMillion:real, CachedInputUsdPerMillion:real, OutputUsdPerMillion:real, AllocationFactor:real) [
+__BYOK_RATE_ROWS__
+];
+let AllocationFreshnessDays = datetime_diff("day", startofday(UntilUtc), startofday(AllocationSnapshotAsOf));
+let AllocationSnapshotFresh = AllocationFreshnessDays between (0 .. MaximumAllocationFreshnessDays);
+AppMetrics
+| where TimeGenerated >= FromUtc and TimeGenerated < UntilUtc
+| where _ResourceId =~ InsightsResourceId and AppRoleName == GatewayRole
+| where Name in ("Prompt Tokens", "Prompt Cached Tokens", "Completion Tokens", "Completion Reasoning Tokens")
+| extend Tier = tostring(Properties["tier"]), Model = tolower(tostring(Properties["deployment_name"])), Metric = Name
+| where isnotempty(Tier) and isnotempty(Model)
+| summarize PromptTokens = sumif(Sum, Metric == "Prompt Tokens"),
+            CachedPromptTokens = sumif(Sum, Metric == "Prompt Cached Tokens"),
+            CompletionTokens = sumif(Sum, Metric == "Completion Tokens"),
+            ReasoningCompletionTokens = sumif(Sum, Metric == "Completion Reasoning Tokens"),
+            InvalidValues = countif(isnull(Sum) or not(isfinite(Sum)) or Sum < 0), Seen = make_set(Metric)
+            by Tier, Model
+| extend CachedSeen = set_has_element(Seen, "Prompt Cached Tokens"), CachedExceedsPrompt = CachedPromptTokens > PromptTokens,
+         UncachedPromptTokens = iff(CachedPromptTokens > PromptTokens, PromptTokens, PromptTokens - CachedPromptTokens)
+| lookup kind=leftouter Rates on Model
+| extend ReferenceEquivalentUsd = iff(isnotnull(UncachedInputUsdPerMillion) and not(CachedExceedsPrompt) and InvalidValues == 0,
+           (todouble(UncachedPromptTokens) * UncachedInputUsdPerMillion + todouble(CachedPromptTokens) * CachedInputUsdPerMillion + todouble(CompletionTokens) * OutputUsdPerMillion) / 1000000.0,
+           real(null))
+| extend AllocatedActualUsd = iff(AllocationSnapshotFresh and isnotnull(ReferenceEquivalentUsd) and isnotnull(AllocationFactor) and AllocationFactor > 0,
+           ReferenceEquivalentUsd * AllocationFactor, real(null))
+| extend Coverage = case(InvalidValues > 0 or CachedExceedsPrompt, "Invalid token metrics",
+                         isnull(UncachedInputUsdPerMillion), "Partial - reference model rate missing",
+                         not(CachedSeen), "Partial - missing cached metric treated as uncached",
+                         isnull(AllocationFactor) or AllocationFactor <= 0, "Partial - Cost Management allocation factor missing",
+                         not(AllocationSnapshotFresh), "Partial - allocation snapshot older than reviewed maximum",
+                         isnull(AllocatedActualUsd), "Partial - allocated actual unavailable",
+                         "Allocated actual complete")
+| project Tier, Model, PromptTokens = tolong(PromptTokens), CachedPromptTokens = tolong(CachedPromptTokens),
+          UncachedPromptTokens = tolong(UncachedPromptTokens), CompletionTokens = tolong(CompletionTokens),
+          ReasoningCompletionTokens = tolong(ReasoningCompletionTokens), TotalTokens = tolong(PromptTokens + CompletionTokens),
+          ReferenceEquivalentUsd = round(ReferenceEquivalentUsd, 6), AllocatedActualUsd = round(AllocatedActualUsd, 6),
+          Coverage, AllocationSnapshotAsOf, AllocationFreshnessDays
+| order by AllocatedActualUsd desc

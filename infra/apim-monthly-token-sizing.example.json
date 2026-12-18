@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "referenceId": "synthetic-token-sizing-example",
+  "quote": {
+    "source": "Synthetic example - not a verified price quote",
+    "sourceUrl": "https://example.invalid/pricing",
+    "sourceDocumentationUrl": "https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices",
+    "originalRetrievedDateUtc": "2000-01-01",
+    "revalidatedAtUtc": "2000-01-01T00:00:00Z",
+    "effectiveStartDateUtc": "2000-01-01T00:00:00Z",
+    "currency": "USD",
+    "unitOfMeasure": "1M",
+    "pricingType": "Synthetic",
+    "productName": "Synthetic example",
+    "productId": "example-product",
+    "modelDeployment": "example-large",
+    "deploymentVersionAtSizing": "example-version",
+    "contextBand": "example-context",
+    "skuFamily": "example-sku",
+    "armRegionName": "example-region",
+    "location": "Example region",
+    "customerEaPricesVerified": false,
+    "meters": {
+      "uncachedInput": {
+        "skuName": "example-input",
+        "meterName": "Synthetic input",
+        "meterId": "example-input",
+        "skuId": "example-input",
+        "usdPerMillion": "2.00"
+      },
+      "cachedInput": {
+        "skuName": "example-cached",
+        "meterName": "Synthetic cached input",
+        "meterId": "example-cached",
+        "skuId": "example-cached",
+        "usdPerMillion": "0.20"
+      },
+      "output": {
+        "skuName": "example-output",
+        "meterName": "Synthetic output",
+        "meterId": "example-output",
+        "skuId": "example-output",
+        "usdPerMillion": "4.00"
+      }
+    }
+  },
+  "assumptions": {
+    "baselineDevelopers": 4,
+    "usdPerDeveloperPerMonth": "25.00",
+    "inputPercentOfTotalTokens": 80,
+    "outputPercentOfTotalTokens": 20,
+    "cachedPercentOfInputTokens": 0,
+    "headcountIsManualPlanningInput": true
+  },
+  "calculation": {
+    "baselineGroupBudgetUsd": "100.00",
+    "blendedUsdPerMillion": "2.40",
+    "theoreticalBaselineTokens": 41666666,
+    "theoreticalBaselineMillionsDisplay": "41.67",
+    "baselineGroupTokenQuota": 4000000,
+    "conservativeTokensPerDeveloper": 1000000,
+    "baselineEstimatedGroupCostUsd": "9.60",
+    "baselineEstimatedCostPerDeveloperUsd": "2.40",
+    "rounding": "Synthetic example inputs only; not a recommendation or financial cap."
+  },
+  "review": {
+    "quotaCatalog": "apim-tier-catalog.example.json",
+    "quotaField": "monthlyGroupTokenQuota",
+    "deploymentOnly": true,
+    "automaticDirectoryHeadcountSync": false,
+    "manualDirectoryHeadcountSyncSupported": true,
+    "scheduledDirectoryHeadcountSync": false,
+    "automaticPriceRefresh": false,
+    "triggers": [
+      "Explicit private planning/configuration changes"
+    ]
+  }
+}

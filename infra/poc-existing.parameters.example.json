@@ -1,0 +1,102 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "_comment": "Copy to infra/poc-existing.parameters.json and replace placeholders. The active file is gitignored. Run the POC driver from an in-VNet execution point.",
+  "parameters": {
+    "existingApimName": {
+      "value": "<EXISTING_APIM_NAME>"
+    },
+    "cloudEnv": {
+      "value": "AzureUSGovernment"
+    },
+    "location": {
+      "value": "<AZURE_REGION>"
+    },
+    "namePrefix": {
+      "value": "copilot-byok"
+    },
+    "envName": {
+      "value": "<SAFE_POC_ENV_NAME>"
+    },
+    "peSubnetResourceId": {
+      "value": "/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/<NETWORK_RESOURCE_GROUP>/providers/Microsoft.Network/virtualNetworks/<VNET_NAME>/subnets/<PRIVATE_ENDPOINT_SUBNET>"
+    },
+    "registerInfrastructureSubnetResourceId": {
+      "value": "/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/<NETWORK_RESOURCE_GROUP>/providers/Microsoft.Network/virtualNetworks/<VNET_NAME>/subnets/<CONTAINER_APPS_INFRA_SUBNET>"
+    },
+    "logAnalyticsName": {
+      "value": "<LOG_ANALYTICS_WORKSPACE_NAME>"
+    },
+    "entraTenantId": {
+      "value": "<TENANT_ID>"
+    },
+    "deployRegisterApp": {
+      "value": true
+    },
+    "registerAdminGroupId": {
+      "value": ""
+    },
+    "registerPowerGroupId": {
+      "value": ""
+    },
+    "deployerPrincipalId": {
+      "value": ""
+    },
+    "assignApimRbac": {
+      "value": true
+    },
+    "foundryModelName": {
+      "value": "<MODEL_CATALOG_NAME>"
+    },
+    "foundryModelVersion": {
+      "value": "<MODEL_VERSION>"
+    },
+    "foundryModelDeploymentSku": {
+      "value": "DataZoneStandard"
+    },
+    "foundryModelCapacity": {
+      "value": 25
+    },
+    "foundryExposedModelName": {
+      "value": "<CLIENT_MODEL_NAME>"
+    },
+    "raiPolicyName": {
+      "value": "byok-coding"
+    },
+    "deployMiniModel": {
+      "value": false
+    },
+    "productTiers": {
+      "value": [
+        {
+          "name": "byok-standard",
+          "displayName": "BYOK Standard",
+          "description": "Standard POC developer tier.",
+          "callsPerMinute": 60,
+          "tokensPerMinute": 100000,
+          "monthlyCallQuota": 50000
+        },
+        {
+          "name": "byok-power",
+          "displayName": "BYOK Power",
+          "description": "Power POC developer tier.",
+          "callsPerMinute": 120,
+          "tokensPerMinute": 200000,
+          "monthlyCallQuota": 200000
+        }
+      ]
+    },
+    "smokeSubscriptions": {
+      "value": [
+        {
+          "name": "dev1",
+          "product": "byok-standard"
+        },
+        {
+          "name": "dev2",
+          "product": "byok-power"
+        }
+      ]
+    }
+  }
+}

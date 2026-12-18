@@ -1,0 +1,115 @@
+<fragment>
+  <choose>
+    <when condition="@(context.Request.Method == &quot;POST&quot; &amp;&amp; new[] { &quot;chat-completions&quot;, &quot;chat-completions-deployment&quot;, &quot;completions&quot;, &quot;completions-deployment&quot;, &quot;responses&quot; }.Contains(context.Operation.Id))">
+      <set-variable name="byokPromptEligible" value="@(true)" />
+      __BYOK_PROMPT_TIER_OBSERVER__
+      <set-variable name="byokPromptTier" value="@{
+        var observed = (string)context.Variables[&quot;byokPromptObservedTier&quot;];
+        var allowed = Newtonsoft.Json.Linq.JArray.Parse(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(&quot;__BYOK_PROMPT_ALLOWED_TIERS__&quot;)));
+        return allowed.Any(tier =&gt; (string)tier == observed) ? observed : &quot;__unattributed__&quot;;
+      }" />
+      <set-variable name="byokPromptClientSignal" value="@{
+        if (!context.Request.Headers.ContainsKey(&quot;x-byok-client-file-context&quot;)) { return &quot;unknown&quot;; }
+        var values = context.Request.Headers[&quot;x-byok-client-file-context&quot;];
+        if (values.Length != 1) { return &quot;invalid&quot;; }
+        var value = values[0];
+        return value == &quot;present&quot; || value == &quot;absent&quot; || value == &quot;unknown&quot; ? value : &quot;invalid&quot;;
+      }" />
+      <set-variable name="byokPromptClientFileContext" value="@((string)context.Variables[&quot;byokPromptClientSignal&quot;] == &quot;invalid&quot; ? &quot;unknown&quot; : (string)context.Variables[&quot;byokPromptClientSignal&quot;])" />
+      <set-variable name="byokPromptAttachmentObservation" value="@{
+        var raw = context.Request.Body?.As&lt;string&gt;(preserveContent: true);
+        if (string.IsNullOrWhiteSpace(raw)) { return &quot;unknown_shape&quot;; }
+        if (raw.Length &gt; 1048576) { return &quot;unknown_size&quot;; }
+        Newtonsoft.Json.Linq.JObject body;
+        try {
+          body = Newtonsoft.Json.Linq.JObject.Parse(raw);
+        } catch (Exception error) {
+          if (error.Source != &quot;Newtonsoft.Json&quot;) { throw; }
+          return &quot;unknown_json&quot;;
+        }
+        var operation = context.Operation.Id;
+        bool responses = operation == &quot;responses&quot;;
+        if (operation == &quot;completions&quot; || operation == &quot;completions-deployment&quot;) {
+          var prompt = body[&quot;prompt&quot;];
+          if (prompt == null) { return &quot;unknown_shape&quot;; }
+          if (prompt.Type == Newtonsoft.Json.Linq.JTokenType.String) { return &quot;absent&quot;; }
+          var prompts = prompt as Newtonsoft.Json.Linq.JArray;
+          if (prompts == null) { return &quot;unknown_shape&quot;; }
+          if (prompts.Count &gt; 1024) { return &quot;unknown_parts&quot;; }
+          return prompts.All(value =&gt; value.Type == Newtonsoft.Json.Linq.JTokenType.String || value.Type == Newtonsoft.Json.Linq.JTokenType.Integer)
+              ? &quot;absent&quot; : &quot;unknown_shape&quot;;
+        }
+        var contents = new System.Collections.Generic.List&lt;Newtonsoft.Json.Linq.JToken&gt;();
+        bool uncertain = false;
+        if (responses &amp;&amp; body[&quot;input&quot;] != null &amp;&amp; body[&quot;input&quot;].Type == Newtonsoft.Json.Linq.JTokenType.String) {
+          return &quot;absent&quot;;
+        }
+        var messages = body[responses ? &quot;input&quot; : &quot;messages&quot;] as Newtonsoft.Json.Linq.JArray;
+        if (messages == null) { return &quot;unknown_shape&quot;; }
+        if (messages.Count &gt; 1024) { return &quot;unknown_parts&quot;; }
+        foreach (var value in messages) {
+          var message = value as Newtonsoft.Json.Linq.JObject;
+          if (message == null) { uncertain = true; continue; }
+          var kind = message[&quot;type&quot;];
+          if (responses &amp;&amp; kind != null &amp;&amp; kind.Type != Newtonsoft.Json.Linq.JTokenType.String) { uncertain = true; continue; }
+          var type = responses &amp;&amp; kind != null ? (string)kind : null;
+          if (responses &amp;&amp; type == &quot;function_call_output&quot;) {
+            contents.Add(message[&quot;output&quot;]);
+          } else if (!responses || type == null || type == &quot;message&quot;) {
+            if (message[&quot;role&quot;]?.Type != Newtonsoft.Json.Linq.JTokenType.String) { uncertain = true; }
+            var content = message[&quot;content&quot;];
+            if (content != null &amp;&amp; content.Type != Newtonsoft.Json.Linq.JTokenType.Null) {
+              contents.Add(content);
+            } else if (message[&quot;role&quot;]?.Type != Newtonsoft.Json.Linq.JTokenType.String || (string)message[&quot;role&quot;] != &quot;assistant&quot;) {
+              uncertain = true;
+            }
+          } else if (type != &quot;function_call&quot; &amp;&amp; type != &quot;reasoning&quot;) {
+            uncertain = true;
+          }
+        }
+        int inspected = messages.Count;
+        foreach (var content in contents) {
+          if (content != null &amp;&amp; content.Type == Newtonsoft.Json.Linq.JTokenType.String) { continue; }
+          var parts = content as Newtonsoft.Json.Linq.JArray;
+          if (parts == null) { uncertain = true; continue; }
+          foreach (var value in parts) {
+            inspected++;
+            if (inspected &gt; 1024) { return &quot;unknown_parts&quot;; }
+            var part = value as Newtonsoft.Json.Linq.JObject;
+            if (part == null || part[&quot;type&quot;]?.Type != Newtonsoft.Json.Linq.JTokenType.String) { uncertain = true; continue; }
+            var type = (string)part[&quot;type&quot;];
+            if ((!responses &amp;&amp; type == &quot;image_url&quot;) || (responses &amp;&amp; type == &quot;input_image&quot;)) {
+              var image = responses ? part[&quot;image_url&quot;] : (part[&quot;image_url&quot;] as Newtonsoft.Json.Linq.JObject)?[&quot;url&quot;];
+              var fileId = responses ? part[&quot;file_id&quot;] : null;
+              if ((image?.Type == Newtonsoft.Json.Linq.JTokenType.String &amp;&amp; !string.IsNullOrWhiteSpace((string)image)) ||
+                  (fileId?.Type == Newtonsoft.Json.Linq.JTokenType.String &amp;&amp; !string.IsNullOrWhiteSpace((string)fileId))) { return &quot;present&quot;; }
+              uncertain = true;
+            } else if ((!responses &amp;&amp; type == &quot;file&quot;) || (responses &amp;&amp; type == &quot;input_file&quot;)) {
+              var file = responses ? part : part[&quot;file&quot;] as Newtonsoft.Json.Linq.JObject;
+              if (file != null &amp;&amp; new[] { &quot;file_id&quot;, &quot;file_data&quot;, &quot;file_url&quot; }.Any(name =&gt;
+                  file[name]?.Type == Newtonsoft.Json.Linq.JTokenType.String &amp;&amp; !string.IsNullOrWhiteSpace((string)file[name]))) { return &quot;present&quot;; }
+              uncertain = true;
+            } else if ((!responses &amp;&amp; type == &quot;text&quot;) || (responses &amp;&amp; (type == &quot;input_text&quot; || type == &quot;output_text&quot;))) {
+              if (part[&quot;text&quot;]?.Type != Newtonsoft.Json.Linq.JTokenType.String) { uncertain = true; }
+            } else if (type == &quot;refusal&quot;) {
+              if (part[&quot;refusal&quot;]?.Type != Newtonsoft.Json.Linq.JTokenType.String) { uncertain = true; }
+            } else {
+              uncertain = true;
+            }
+          }
+        }
+        return uncertain ? &quot;unknown_shape&quot; : &quot;absent&quot;;
+      }" />
+      <set-variable name="byokPromptGatewayAttachment" value="@{
+        var observation = (string)context.Variables[&quot;byokPromptAttachmentObservation&quot;];
+        return observation == &quot;present&quot; || observation == &quot;absent&quot; ? observation : &quot;unknown&quot;;
+      }" />
+      <choose>
+        <when condition="@((string)context.Variables[&quot;byokPromptClientSignal&quot;] == &quot;invalid&quot;)">
+          <trace source="byok-prompt-telemetry" severity="error"><message>Invalid client file-context metadata; recorded as unknown. No header value or payload was logged.</message></trace>
+        </when>
+      </choose>
+    </when>
+  </choose>
+  <set-header name="x-byok-client-file-context" exists-action="delete" />
+</fragment>

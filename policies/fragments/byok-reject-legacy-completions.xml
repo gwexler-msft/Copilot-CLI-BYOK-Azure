@@ -1,0 +1,99 @@
+<fragment>
+  <choose>
+    <when condition="@((string)context.Variables[&quot;aoaiOp&quot;] == &quot;completions&quot;)">
+      <emit-metric name="copilot_byok_legacy_completions" value="1" namespace="copilot.byok">
+        <dimension name="auth_method" value="@(context.Variables.ContainsKey(&quot;callerAuthMethod&quot;) ? (string)context.Variables[&quot;callerAuthMethod&quot;] : &quot;unknown&quot;)" />
+        <dimension name="tier" value="@(context.Variables.ContainsKey(&quot;byokCallerTier&quot;) ? (string)context.Variables[&quot;byokCallerTier&quot;] : (context.Product != null ? context.Product.Id : &quot;unknown&quot;))" />
+        <dimension name="operation" value="@(context.Operation.Id)" />
+      </emit-metric>
+      <set-variable name="byokLegacyCompletionsError" value="@{
+        try {
+          var body = context.Request.Body.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true);
+          if (body == null) { return &quot;invalid_json&quot;; }
+          var prompt = body[&quot;prompt&quot;];
+          if (prompt == null) { return &quot;missing_prompt&quot;; }
+          if (prompt.Type == Newtonsoft.Json.Linq.JTokenType.Array) {
+            var prompts = (Newtonsoft.Json.Linq.JArray)prompt;
+            if (prompts.Count != 1 || prompts[0].Type != Newtonsoft.Json.Linq.JTokenType.String) { return &quot;unsupported_multi_prompt&quot;; }
+          } else if (prompt.Type != Newtonsoft.Json.Linq.JTokenType.String) { return &quot;unsupported_prompt_shape&quot;; }
+          var suffix = body[&quot;suffix&quot;];
+          if (suffix != null &amp;&amp; suffix.Type != Newtonsoft.Json.Linq.JTokenType.Null) { return &quot;unsupported_suffix&quot;; }
+          var echo = body[&quot;echo&quot;];
+          if (echo != null &amp;&amp; echo.Type != Newtonsoft.Json.Linq.JTokenType.Null &amp;&amp; echo.Type != Newtonsoft.Json.Linq.JTokenType.Boolean) { return &quot;unsupported_echo&quot;; }
+          if (echo != null &amp;&amp; echo.Type == Newtonsoft.Json.Linq.JTokenType.Boolean &amp;&amp; (bool)echo) { return &quot;unsupported_echo&quot;; }
+          var n = body[&quot;n&quot;];
+          if (n != null &amp;&amp; n.Type != Newtonsoft.Json.Linq.JTokenType.Null &amp;&amp; (n.Type != Newtonsoft.Json.Linq.JTokenType.Integer || (int)n != 1)) { return &quot;unsupported_multiple_choices&quot;; }
+          var bestOf = body[&quot;best_of&quot;];
+          if (bestOf != null &amp;&amp; bestOf.Type != Newtonsoft.Json.Linq.JTokenType.Null &amp;&amp; (bestOf.Type != Newtonsoft.Json.Linq.JTokenType.Integer || (int)bestOf != 1)) { return &quot;unsupported_best_of&quot;; }
+          var logprobs = body[&quot;logprobs&quot;];
+          if (logprobs != null &amp;&amp; logprobs.Type != Newtonsoft.Json.Linq.JTokenType.Null &amp;&amp; (logprobs.Type != Newtonsoft.Json.Linq.JTokenType.Integer || (int)logprobs != 0)) { return &quot;unsupported_logprobs&quot;; }
+          var stream = body[&quot;stream&quot;];
+          if (stream != null &amp;&amp; stream.Type != Newtonsoft.Json.Linq.JTokenType.Null &amp;&amp; stream.Type != Newtonsoft.Json.Linq.JTokenType.Boolean) { return &quot;invalid_stream&quot;; }
+          return &quot;&quot;;
+        } catch (Newtonsoft.Json.JsonException) { return &quot;invalid_json&quot;; }
+      }" />
+      <choose>
+        <when condition="@(!string.IsNullOrEmpty((string)context.Variables[&quot;byokLegacyCompletionsError&quot;]))">
+          <return-response>
+            <set-status code="400" reason="Legacy completions semantics are unsupported" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-header name="Cache-Control" exists-action="override"><value>no-store</value></set-header>
+            <set-header name="x-ms-error-code" exists-action="override"><value>LegacyCompletionsUnsupportedSemantics</value></set-header>
+            <set-header name="x-byok-migration-guidance" exists-action="override"><value>use-responses-or-chat-completions;do-not-retry-unchanged</value></set-header>
+            <set-body>@{
+              var reason = (string)context.Variables[&quot;byokLegacyCompletionsError&quot;];
+              return &quot;{\&quot;error\&quot;:{\&quot;code\&quot;:\&quot;LegacyCompletionsUnsupportedSemantics\&quot;,\&quot;message\&quot;:\&quot;The legacy /v1/completions request uses unsupported semantics. Use a single text prompt, one choice and no suffix, echo, best-of or log-probability options. Prefer /openai/v1/responses or /openai/v1/chat/completions.\&quot;,\&quot;reason\&quot;:\&quot;&quot; + reason + &quot;\&quot;,\&quot;supported_routes\&quot;:[\&quot;/openai/v1/responses\&quot;,\&quot;/openai/v1/chat/completions\&quot;]}}&quot;;
+            }</set-body>
+          </return-response>
+        </when>
+      </choose>
+      <choose>
+        <when condition="@{
+          var body = context.Request.Body.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true);
+          return string.Equals((string)body[&quot;model&quot;], &quot;auto&quot;, System.StringComparison.OrdinalIgnoreCase)
+            &amp;&amp; string.IsNullOrWhiteSpace(&quot;{{legacy-completions-auto-deployment}}&quot;);
+        }">
+          <return-response>
+            <set-status code="400" reason="Legacy auto model is not configured" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>{"error":{"code":"LegacyCompletionsAutoModelRequired","message":"The legacy /v1/completions auto model requires an approved concrete deployment. Configure legacy-completions-auto-deployment or use /openai/v1/chat/completions."}}</set-body>
+          </return-response>
+        </when>
+      </choose>
+      <set-variable name="byokLegacyCompletionsAdapted" value="@(true)" />
+      <set-variable name="byokLegacyCompletionsOriginalStream" value="@{
+        var body = context.Request.Body.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true);
+        var stream = body[&quot;stream&quot;];
+        return stream != null &amp;&amp; stream.Type == Newtonsoft.Json.Linq.JTokenType.Boolean &amp;&amp; (bool)stream;
+      }" />
+      <set-body>@{
+        var body = context.Request.Body.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true);
+        var prompt = body[&quot;prompt&quot;];
+        var text = prompt.Type == Newtonsoft.Json.Linq.JTokenType.String ? (string)prompt : (string)((Newtonsoft.Json.Linq.JArray)prompt)[0];
+        body.Remove(&quot;prompt&quot;);
+        body.Remove(&quot;suffix&quot;);
+        body.Remove(&quot;echo&quot;);
+        body.Remove(&quot;best_of&quot;);
+        body.Remove(&quot;logprobs&quot;);
+        body[&quot;stream&quot;] = false;
+        body.Remove(&quot;stream_options&quot;);
+        body[&quot;messages&quot;] = new Newtonsoft.Json.Linq.JArray(new Newtonsoft.Json.Linq.JObject { ["role"] = "user", ["content"] = text });
+        if (string.Equals((string)body[&quot;model&quot;], "auto", System.StringComparison.OrdinalIgnoreCase)) {
+          body[&quot;model&quot;] = "{{legacy-completions-auto-deployment}}";
+        }
+        var resolvedModel = ((string)body[&quot;model"]).ToLowerInvariant();
+        if (resolvedModel.StartsWith("gpt-5") || resolvedModel.StartsWith("o1") || resolvedModel.StartsWith("o3") || resolvedModel.StartsWith("o4")) {
+          foreach (var parameter in new[] { "temperature", "top_p", "presence_penalty", "frequency_penalty", "stop", "logit_bias" }) { body.Remove(parameter); }
+          var maxTokens = body[&quot;max_tokens&quot;];
+          if (maxTokens != null) {
+            if (body[&quot;max_completion_tokens&quot;] == null) { body[&quot;max_completion_tokens&quot;] = maxTokens; }
+            body.Remove(&quot;max_tokens&quot;);
+          }
+        }
+        return body.ToString(Newtonsoft.Json.Formatting.None);
+      }</set-body>
+      <set-variable name="deploymentName" value="@(context.Request.Body.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true)[&quot;model&quot;].ToString())" />
+      <set-variable name="aoaiOp" value="chat/completions" />
+    </when>
+  </choose>
+</fragment>

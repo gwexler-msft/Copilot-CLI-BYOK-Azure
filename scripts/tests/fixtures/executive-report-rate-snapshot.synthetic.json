@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "currency": "USD",
+  "asOfDateUtc": "2026-11-03",
+  "models": [
+    {
+      "model": "model-a",
+      "uncachedInputUsdPerMillion": 100,
+      "cachedInputUsdPerMillion": 50,
+      "outputUsdPerMillion": 200,
+      "costManagementAllocationFactor": 0.5
+    },
+    {
+      "model": "model-b",
+      "uncachedInputUsdPerMillion": 50,
+      "cachedInputUsdPerMillion": 25,
+      "outputUsdPerMillion": 100,
+      "costManagementAllocationFactor": 0.5
+    }
+  ]
+}

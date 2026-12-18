@@ -1,0 +1,60 @@
+#cloud-config
+# BYOK Proxy (OpenAI-compatible) — proxy VM bootstrap for the PRE-BAKED image (Phase 6, air-gapped subnets).
+#
+# Unlike cloud-init.yaml, this variant does NOT install nginx — it assumes nginx is already present in
+# the Azure Compute Gallery image built by scripts/build-proxy-image.ps1/.sh. It only writes the
+# per-customer config (APIM private IP + gateway host) and (re)starts nginx, so the VM needs NO
+# outbound package egress. __APIM_PRIVATE_IP__ and __APIM_GATEWAY_HOST__ are substituted by Bicep.
+write_files:
+  - path: /etc/nginx/conf.d/nginx-credentials.mjs
+    permissions: '0644'
+    encoding: b64
+    content: '__BYOK_CREDENTIAL_GUARD_BASE64__'
+  - path: /etc/nginx/conf.d/byok-proxy.conf
+    permissions: '0644'
+    content: |
+      js_import credentials from /etc/nginx/conf.d/nginx-credentials.mjs;
+      js_set $byok_credential credentials.credential;
+      map $byok_credential $byok_key {
+          default "";
+          "~^header:(?<byok_header>.+)$" $byok_header;
+      }
+      map $byok_credential $byok_source_invalid {
+          default 1;
+          "query" 0;
+          "~^header:.+$" 0;
+      }
+        log_format byok '$request_method $uri $status $request_time';
+      server {
+          listen 8080;
+          server_name _;
+          access_log /var/log/nginx/byok-access.log byok;
+          error_log /var/log/nginx/byok-error.log crit;
+          location ^~ /__PROXY_API_PATH__/ {
+            if ($byok_source_invalid) { return 401; }
+              proxy_pass https://__APIM_PRIVATE_IP__;
+              proxy_set_header Host __APIM_GATEWAY_HOST__;
+              proxy_ssl_name __APIM_GATEWAY_HOST__;
+              proxy_ssl_server_name on;
+              proxy_ssl_verify on;
+              proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+              proxy_set_header api-key $byok_key;
+              proxy_set_header Authorization "";
+              proxy_http_version 1.1;
+              proxy_buffering off;
+              proxy_request_buffering off;
+              proxy_read_timeout 600s;
+              client_max_body_size 50m;
+          }
+              location / {
+                return 404;
+              }
+      }
+runcmd:
+  - |
+      set -eu
+      test -f /usr/lib/nginx/modules/ngx_http_js_module.so
+      rm -f /etc/nginx/sites-enabled/default
+      nginx -t
+      systemctl enable nginx
+      systemctl restart nginx

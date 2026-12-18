@@ -1,0 +1,69 @@
+// Render with prepare-apim-executive-report-queries.ps1. UTC interval, end exclusive.
+// Allocated actual is proportional Cost Management attribution, not invoice-exact caller billing.
+let FromUtc = datetime(__BYOK_FROM_UTC__);
+let UntilUtc = datetime(__BYOK_UNTIL_UTC__);
+let InsightsResourceId = __BYOK_INSIGHTS_ID__;
+let GatewayRole = __BYOK_GATEWAY_ROLE__;
+let DefaultMonthlyUsdTarget = real(__BYOK_MONTHLY_TARGET__);
+let AllocationSnapshotAsOf = datetime(__BYOK_ALLOCATION_AS_OF__);
+let MaximumAllocationFreshnessDays = long(__BYOK_MAX_FRESHNESS_DAYS__);
+let Rates = datatable(Model:string, UncachedInputUsdPerMillion:real, CachedInputUsdPerMillion:real, OutputUsdPerMillion:real, AllocationFactor:real) [
+__BYOK_RATE_ROWS__
+];
+let AllocationFreshnessDays = datetime_diff("day", startofday(UntilUtc), startofday(AllocationSnapshotAsOf));
+let AllocationSnapshotFresh = AllocationFreshnessDays between (0 .. MaximumAllocationFreshnessDays);
+AppMetrics
+| where TimeGenerated >= FromUtc and TimeGenerated < UntilUtc
+| where _ResourceId =~ InsightsResourceId and AppRoleName == GatewayRole
+| where Name in ("Prompt Tokens", "Prompt Cached Tokens", "Completion Tokens", "Completion Reasoning Tokens")
+| extend Tier = tostring(Properties["tier"]), Model = tolower(tostring(Properties["deployment_name"])), Metric = Name,
+         CallerId = tostring(coalesce(Properties["developer_oid"], Properties["caller_id"])),
+         CallerName = tostring(coalesce(Properties["developer_upn"], Properties["caller_name"])),
+         ExplicitAuthMethod = tostring(Properties["auth_method"])
+| extend Surface = iff(isnotempty(ExplicitAuthMethod), ExplicitAuthMethod,
+                       iff(CallerId startswith "byok-" or CallerId startswith "vscode-", "subscriptionKey", "jwt"))
+| where isnotempty(Tier) and isnotempty(CallerId)
+| summarize PromptTokens = sumif(Sum, Metric == "Prompt Tokens"),
+            CachedPromptTokens = sumif(Sum, Metric == "Prompt Cached Tokens"),
+            CompletionTokens = sumif(Sum, Metric == "Completion Tokens"),
+            ReasoningCompletionTokens = sumif(Sum, Metric == "Completion Reasoning Tokens"),
+            InvalidValues = countif(isnull(Sum) or not(isfinite(Sum)) or Sum < 0),
+            Seen = make_set(Metric), LastSeenUtc = max(TimeGenerated),
+            CallerName = take_anyif(CallerName, isnotempty(CallerName) and CallerName != CallerId)
+            by Tier, Surface, CallerId, Model
+| extend CachedSeen = set_has_element(Seen, "Prompt Cached Tokens"), CachedExceedsPrompt = CachedPromptTokens > PromptTokens,
+         UncachedPromptTokens = iff(CachedPromptTokens > PromptTokens, PromptTokens, PromptTokens - CachedPromptTokens)
+| lookup kind=leftouter Rates on Model
+| extend ReferenceEquivalentUsd = iff(isnotnull(UncachedInputUsdPerMillion) and not(CachedExceedsPrompt) and InvalidValues == 0,
+           (todouble(UncachedPromptTokens) * UncachedInputUsdPerMillion + todouble(CachedPromptTokens) * CachedInputUsdPerMillion + todouble(CompletionTokens) * OutputUsdPerMillion) / 1000000.0,
+           real(null))
+| extend AllocatedActualUsd = iff(AllocationSnapshotFresh and isnotnull(ReferenceEquivalentUsd) and isnotnull(AllocationFactor) and AllocationFactor > 0,
+           ReferenceEquivalentUsd * AllocationFactor, real(null))
+| summarize Models = make_set(Model), PromptTokens = sum(PromptTokens), CachedPromptTokens = sum(CachedPromptTokens),
+            UncachedPromptTokens = sum(UncachedPromptTokens), CompletionTokens = sum(CompletionTokens),
+            ReasoningCompletionTokens = sum(ReasoningCompletionTokens), TotalTokens = sum(PromptTokens + CompletionTokens),
+            ReferenceEquivalentUsd = sum(ReferenceEquivalentUsd), AllocatedActualUsd = sum(AllocatedActualUsd),
+            InvalidMetricRows = sum(InvalidValues), CachedOverageRows = countif(CachedExceedsPrompt),
+            MissingRateRows = countif(isnull(UncachedInputUsdPerMillion)), MissingCachedMetricRows = countif(not(CachedSeen)),
+            MissingAllocationFactorRows = countif(isnull(AllocationFactor) or AllocationFactor <= 0),
+            LastSeenUtc = max(LastSeenUtc), CallerName = take_anyif(CallerName, isnotempty(CallerName)),
+            Surfaces = make_set(Surface)
+            by Tier, CallerId
+| extend CallerName = iff(isnotempty(CallerName), CallerName, CallerId), Surface = strcat_array(Surfaces, ", "),
+         Coverage = case(InvalidMetricRows > 0 or CachedOverageRows > 0, "Invalid token metrics",
+                         MissingRateRows > 0, "Partial - reference model rate missing",
+                         MissingCachedMetricRows > 0, "Partial - missing cached metric treated as uncached",
+                         MissingAllocationFactorRows > 0, "Partial - Cost Management allocation factor missing",
+                         not(AllocationSnapshotFresh), "Partial - allocation snapshot older than reviewed maximum",
+                         isnull(AllocatedActualUsd), "Partial - allocated actual unavailable",
+                         "Allocated actual complete"),
+         MonthlyUsdTarget = DefaultMonthlyUsdTarget
+| extend AllocatedActualTargetUtilizationPercent = iff(Coverage == "Allocated actual complete",
+           round(100.0 * AllocatedActualUsd / MonthlyUsdTarget, 2), real(null))
+| project Tier, Surface, CallerName, CallerId, Models, PromptTokens = tolong(PromptTokens),
+          CachedPromptTokens = tolong(CachedPromptTokens), UncachedPromptTokens = tolong(UncachedPromptTokens),
+          CompletionTokens = tolong(CompletionTokens), ReasoningCompletionTokens = tolong(ReasoningCompletionTokens),
+          TotalTokens = tolong(TotalTokens), ReferenceEquivalentUsd = round(ReferenceEquivalentUsd, 6),
+          AllocatedActualUsd = round(AllocatedActualUsd, 6), Coverage, AllocatedActualTargetUtilizationPercent,
+          MonthlyUsdTarget, LastSeenUtc, AllocationSnapshotAsOf, AllocationFreshnessDays
+| order by AllocatedActualUsd desc

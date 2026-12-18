@@ -1,0 +1,7 @@
+<fragment>
+  <set-header name="x-byok-group-monthly-group" exists-action="override"><value>@(Uri.EscapeDataString((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"])["group"]))</value></set-header>
+  <set-header name="x-byok-group-monthly-pool-surface" exists-action="override"><value>@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"])["pool_surface"])</value></set-header>
+  <set-header name="x-byok-group-monthly-token-limit" exists-action="override"><value>@(Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"])["token_limit"].ToString(Newtonsoft.Json.Formatting.None))</value></set-header>
+  <set-header name="x-byok-group-monthly-period" exists-action="override"><value>@((string)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"])["quota_period"])</value></set-header>
+  <set-header name="x-byok-group-monthly-reset-utc" exists-action="override"><value>@(((DateTime)Newtonsoft.Json.Linq.JObject.Parse((string)context.Variables["byokGroupMonthlyResponse"])["reset_at_utc"]).ToString("s") + "Z")</value></set-header>
+</fragment>

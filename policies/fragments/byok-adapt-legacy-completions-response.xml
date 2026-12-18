@@ -1,0 +1,51 @@
+<fragment>
+  <choose>
+    <when condition="@(context.Variables.ContainsKey(&quot;byokLegacyCompletionsAdapted&quot;) &amp;&amp; (bool)context.Variables[&quot;byokLegacyCompletionsAdapted&quot;] &amp;&amp; context.Response != null &amp;&amp; context.Response.StatusCode &gt;= 200 &amp;&amp; context.Response.StatusCode &lt; 300)">
+      <set-variable name="byokLegacyCompletionsResponse" value="@{
+        var body = context.Response.Body.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true);
+        var choices = body?[&quot;choices&quot;] as Newtonsoft.Json.Linq.JArray;
+        if (body == null || choices == null) { return &quot;&quot;; }
+        var legacyChoices = new Newtonsoft.Json.Linq.JArray();
+        foreach (var value in choices) {
+          var choice = value as Newtonsoft.Json.Linq.JObject;
+          var message = choice?[&quot;message&quot;] as Newtonsoft.Json.Linq.JObject;
+          var content = message?[&quot;content&quot;];
+          var legacyChoice = new Newtonsoft.Json.Linq.JObject();
+          legacyChoice[&quot;text&quot;] = content != null &amp;&amp; content.Type == Newtonsoft.Json.Linq.JTokenType.String ? (string)content : &quot;&quot;;
+          legacyChoice[&quot;index&quot;] = choice?[&quot;index&quot;] != null ? choice[&quot;index&quot;] : 0;
+          legacyChoice[&quot;logprobs&quot;] = null;
+          legacyChoice[&quot;finish_reason&quot;] = choice?[&quot;finish_reason&quot;];
+          legacyChoices.Add(legacyChoice);
+        }
+        var legacy = new Newtonsoft.Json.Linq.JObject();
+        legacy[&quot;id&quot;] = body?[&quot;id&quot;];
+        legacy[&quot;object&quot;] = &quot;text_completion&quot;;
+        legacy[&quot;created&quot;] = body?[&quot;created&quot;];
+        legacy[&quot;model&quot;] = body?[&quot;model&quot;];
+        legacy[&quot;choices&quot;] = legacyChoices;
+        legacy[&quot;usage&quot;] = body?[&quot;usage&quot;];
+        if (body?[&quot;system_fingerprint&quot;] != null) { legacy[&quot;system_fingerprint&quot;] = body[&quot;system_fingerprint&quot;]; }        return legacy.ToString(Newtonsoft.Json.Formatting.None);
+      }" />
+      <choose>
+        <when condition="@(string.IsNullOrEmpty((string)context.Variables[&quot;byokLegacyCompletionsResponse&quot;]))">
+          <return-response>
+            <set-status code="502" reason="Legacy completion compatibility failed" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>{"error":{"code":"LegacyCompletionsResponseInvalid","message":"The backend response could not be translated to the legacy completions wire format. Use /openai/v1/chat/completions instead."}}</set-body>
+          </return-response>
+        </when>
+      </choose>
+      <choose>
+        <when condition="@((bool)context.Variables[&quot;byokLegacyCompletionsOriginalStream&quot;])">
+          <set-header name="Content-Type" exists-action="override"><value>text/event-stream; charset=utf-8</value></set-header>
+          <set-header name="Cache-Control" exists-action="override"><value>no-cache</value></set-header>
+          <set-body>@("data: " + (string)context.Variables[&quot;byokLegacyCompletionsResponse&quot;] + "\n\ndata: [DONE]\n\n")</set-body>
+        </when>
+        <otherwise>
+          <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+          <set-body>@((string)context.Variables[&quot;byokLegacyCompletionsResponse&quot;])</set-body>
+        </otherwise>
+      </choose>
+    </when>
+  </choose>
+</fragment>

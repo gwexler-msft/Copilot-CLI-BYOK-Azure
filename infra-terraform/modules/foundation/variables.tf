@@ -1,0 +1,10 @@
+variable "name_prefix" { type = string }
+variable "env_name" { type = string }
+variable "suffix" { type = string }
+variable "location" { type = string }
+variable "resource_group_name" { type = string }
+variable "vnet_cidr" { type = string }
+variable "vnet_base" { type = string }
+variable "cloud" { type = map(string) }
+variable "network_options" { type = any }
+variable "tags" { type = map(string) }

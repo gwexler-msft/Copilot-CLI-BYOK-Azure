@@ -1,0 +1,25 @@
+<fragment>
+  <set-variable name="byokUsageTier" value="@{
+    string tier = null;
+    if (context.Variables.ContainsKey(&quot;byokCallerAccountingMode&quot;)) {
+      var mode = context.Variables[&quot;byokCallerAccountingMode&quot;] as string;
+      var authenticated = context.Variables.ContainsKey(&quot;byokCallerAuthenticated&quot;)
+          &amp;&amp; context.Variables[&quot;byokCallerAuthenticated&quot;] is bool
+          &amp;&amp; (bool)context.Variables[&quot;byokCallerAuthenticated&quot;];
+      var method = context.Variables.ContainsKey(&quot;callerAuthMethod&quot;) ? context.Variables[&quot;callerAuthMethod&quot;] as string : null;
+      if (authenticated &amp;&amp; mode == &quot;jwt&quot; &amp;&amp; (method == &quot;entraJwt&quot; || method == &quot;oktaJwt&quot;)
+          &amp;&amp; context.Variables.ContainsKey(&quot;byokJwtValidated&quot;)
+          &amp;&amp; context.Variables[&quot;byokJwtValidated&quot;] is bool &amp;&amp; (bool)context.Variables[&quot;byokJwtValidated&quot;]
+          &amp;&amp; context.Variables.ContainsKey(&quot;byokCallerTier&quot;)) {
+        tier = context.Variables[&quot;byokCallerTier&quot;] as string;
+      } else if (authenticated &amp;&amp; mode == &quot;native&quot; &amp;&amp; method == &quot;subscriptionKey&quot;
+          &amp;&amp; context.Subscription != null &amp;&amp; context.Product != null) {
+        tier = context.Product.Id;
+      }
+    } else if (context.Subscription != null &amp;&amp; context.Product != null) {
+      tier = context.Product.Id;
+    }
+    return tier != null &amp;&amp; System.Text.RegularExpressions.Regex.IsMatch(tier, @&quot;\A[a-z][a-z0-9-]{0,79}\z&quot;)
+        ? tier : &quot;__unattributed__&quot;;
+  }" />
+</fragment>

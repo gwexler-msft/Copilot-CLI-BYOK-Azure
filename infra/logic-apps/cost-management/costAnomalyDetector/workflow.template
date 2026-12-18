@@ -1,0 +1,146 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {},
+    "triggers": {
+      "dailyCostScan": {
+        "type": "Recurrence",
+        "recurrence": {
+          "frequency": "Day",
+          "interval": 1,
+          "startTime": "__WORKFLOW_START_TIME_UTC__",
+          "timeZone": "UTC"
+        },
+        "runtimeConfiguration": { "concurrency": { "runs": 1 } }
+      }
+    },
+    "actions": {
+      "QuerySubscriptionLatestDay": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__ARM_AUDIENCE__/subscriptions/__SUBSCRIPTION_ID__/providers/Microsoft.CostManagement/query?api-version=2024-08-01",
+          "headers": { "Content-Type": "application/json" },
+          "body": {
+            "type": "ActualCost",
+            "timeframe": "Custom",
+            "timePeriod": {
+              "from": "@startOfDay(addDays(utcNow(), -1))",
+              "to": "@startOfDay(utcNow())"
+            },
+            "dataset": {
+              "granularity": "None",
+              "aggregation": { "totalCost": { "name": "Cost", "function": "Sum" } }
+            }
+          },
+          "authentication": { "type": "ManagedServiceIdentity", "audience": "__ARM_AUDIENCE__" },
+          "retryPolicy": { "type": "fixed", "count": 3, "interval": "PT2M" }
+        },
+        "runAfter": {}
+      },
+      "QuerySubscriptionBaseline": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__ARM_AUDIENCE__/subscriptions/__SUBSCRIPTION_ID__/providers/Microsoft.CostManagement/query?api-version=2024-08-01",
+          "headers": { "Content-Type": "application/json" },
+          "body": {
+            "type": "ActualCost",
+            "timeframe": "Custom",
+            "timePeriod": {
+              "from": "@startOfDay(addDays(utcNow(), -8))",
+              "to": "@startOfDay(addDays(utcNow(), -1))"
+            },
+            "dataset": {
+              "granularity": "None",
+              "aggregation": { "totalCost": { "name": "Cost", "function": "Sum" } }
+            }
+          },
+          "authentication": { "type": "ManagedServiceIdentity", "audience": "__ARM_AUDIENCE__" },
+          "retryPolicy": { "type": "fixed", "count": 3, "interval": "PT2M" }
+        },
+        "runAfter": {}
+      },
+      "QueryResourceGroupLatestDay": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__ARM_AUDIENCE__/subscriptions/__SUBSCRIPTION_ID__/resourceGroups/__RESOURCE_GROUP_NAME__/providers/Microsoft.CostManagement/query?api-version=2024-08-01",
+          "headers": { "Content-Type": "application/json" },
+          "body": {
+            "type": "ActualCost",
+            "timeframe": "Custom",
+            "timePeriod": {
+              "from": "@startOfDay(addDays(utcNow(), -1))",
+              "to": "@startOfDay(utcNow())"
+            },
+            "dataset": {
+              "granularity": "None",
+              "aggregation": { "totalCost": { "name": "Cost", "function": "Sum" } }
+            }
+          },
+          "authentication": { "type": "ManagedServiceIdentity", "audience": "__ARM_AUDIENCE__" },
+          "retryPolicy": { "type": "fixed", "count": 3, "interval": "PT2M" }
+        },
+        "runAfter": {}
+      },
+      "QueryResourceGroupBaseline": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__ARM_AUDIENCE__/subscriptions/__SUBSCRIPTION_ID__/resourceGroups/__RESOURCE_GROUP_NAME__/providers/Microsoft.CostManagement/query?api-version=2024-08-01",
+          "headers": { "Content-Type": "application/json" },
+          "body": {
+            "type": "ActualCost",
+            "timeframe": "Custom",
+            "timePeriod": {
+              "from": "@startOfDay(addDays(utcNow(), -8))",
+              "to": "@startOfDay(addDays(utcNow(), -1))"
+            },
+            "dataset": {
+              "granularity": "None",
+              "aggregation": { "totalCost": { "name": "Cost", "function": "Sum" } }
+            }
+          },
+          "authentication": { "type": "ManagedServiceIdentity", "audience": "__ARM_AUDIENCE__" },
+          "retryPolicy": { "type": "fixed", "count": 3, "interval": "PT2M" }
+        },
+        "runAfter": {}
+      },
+      "IngestDailyCost": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "__DCR_INGEST_ENDPOINT__/dataCollectionRules/__DCR_IMMUTABLE_ID__/streams/Custom-CostAnomaly_CL?api-version=2023-01-01",
+          "headers": { "Content-Type": "application/json" },
+          "body": [
+            {
+              "TimeGenerated": "@utcNow()",
+              "Scope": "Subscription",
+              "LatestDailyCost": "@float(body('QuerySubscriptionLatestDay')?['properties']?['rows'][0][0])",
+              "BaselineDailyAverage": "@div(float(body('QuerySubscriptionBaseline')?['properties']?['rows'][0][0]), 7)",
+              "Currency": "USD"
+            },
+            {
+              "TimeGenerated": "@utcNow()",
+              "Scope": "ResourceGroup",
+              "LatestDailyCost": "@float(body('QueryResourceGroupLatestDay')?['properties']?['rows'][0][0])",
+              "BaselineDailyAverage": "@div(float(body('QueryResourceGroupBaseline')?['properties']?['rows'][0][0]), 7)",
+              "Currency": "USD"
+            }
+          ],
+          "authentication": { "type": "ManagedServiceIdentity", "audience": "__MONITOR_AUDIENCE__" },
+          "retryPolicy": { "type": "fixed", "count": 3, "interval": "PT2M" }
+        },
+        "runAfter": {
+          "QuerySubscriptionLatestDay": ["Succeeded"],
+          "QuerySubscriptionBaseline": ["Succeeded"],
+          "QueryResourceGroupLatestDay": ["Succeeded"],
+          "QueryResourceGroupBaseline": ["Succeeded"]
+        }
+      }
+    },
+    "outputs": {}
+  }
+}

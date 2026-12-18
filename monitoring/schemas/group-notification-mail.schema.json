@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Approved inline group-report Graph envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "scopeAlias", "runId", "configurationSha256", "graphBaseUri", "senderMailbox", "audienceVersion", "sendApproved", "graphRequest"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "apim-group-notification-mail" },
+    "scopeAlias": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+    "runId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,95}$" },
+    "configurationSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+    "graphBaseUri": { "enum": ["https://graph.microsoft.us", "https://dod-graph.microsoft.us", "https://graph.microsoft.com"] },
+    "senderMailbox": { "type": "string", "minLength": 3, "maxLength": 254 },
+    "audienceVersion": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" },
+    "sendApproved": { "type": "boolean" },
+    "graphRequest": {
+      "type": "object", "additionalProperties": false, "required": ["message", "saveToSentItems"],
+      "properties": {
+        "saveToSentItems": { "const": true },
+        "message": {
+          "type": "object", "additionalProperties": false, "required": ["subject", "body", "toRecipients", "internetMessageHeaders"],
+          "properties": {
+            "subject": { "type": "string", "minLength": 1, "maxLength": 512 },
+            "body": {
+              "type": "object", "additionalProperties": false, "required": ["contentType", "content"],
+              "properties": { "contentType": { "const": "HTML" }, "content": { "type": "string", "minLength": 1, "maxLength": 262144 } }
+            },
+            "toRecipients": {
+              "type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": true,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["emailAddress"],
+                "properties": {
+                  "emailAddress": {
+                    "type": "object", "additionalProperties": false, "required": ["address"],
+                    "properties": { "address": { "type": "string", "minLength": 3, "maxLength": 254 } }
+                  }
+                }
+              }
+            },
+            "internetMessageHeaders": {
+              "type": "array", "minItems": 1, "maxItems": 1,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["name", "value"],
+                "properties": { "name": { "const": "x-byok-report-run" }, "value": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,95}$" } }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

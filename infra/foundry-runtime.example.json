@@ -1,0 +1,44 @@
+{
+  "notice": "Synthetic shape example only; not a deployed inventory or deployment recommendation.",
+  "models": [
+    {
+      "name": "gpt-4o-mini",
+      "version": "2024-07-18",
+      "sku": "Standard",
+      "capacity": 1,
+      "currentCapacity": 1,
+      "exposedName": "example-fast",
+      "raiPolicyName": "example-policy",
+      "versionUpgradeOption": "NoAutoUpgrade"
+    },
+    {
+      "name": "gpt-4o",
+      "version": "2024-08-06",
+      "sku": "Standard",
+      "capacity": 1,
+      "currentCapacity": 1,
+      "exposedName": "example-large",
+      "raiPolicyName": "example-policy",
+      "versionUpgradeOption": "NoAutoUpgrade"
+    }
+  ],
+  "autoRouteSentinel": "__none__",
+  "autoRouteMiniDeployment": "example-fast",
+  "autoRouteFullDeployment": "example-large",
+  "autoRouteLengthThreshold": 1000,
+  "autoRouteAmbiguousBand": 100,
+  "autoRouteClassifierEnabled": false,
+  "autoRouteClassifierDeployment": "unset",
+  "aoaiPinnedModels": " ",
+  "commercialModels": "__none__",
+  "foundryModelTypes": {
+    "example-fast": [
+      "chat/completions",
+      "responses"
+    ],
+    "example-large": [
+      "chat/completions",
+      "responses"
+    ]
+  }
+}
